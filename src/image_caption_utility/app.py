@@ -159,6 +159,11 @@ class ImageCaptionApp:
         container.pack(fill=BOTH, expand=True)
         container.grid_rowconfigure(1, weight=1)
         container.grid_columnconfigure(0, weight=1)
+        try:
+            root.drop_target_register(DND_FILES)
+            root.dnd_bind("<<Drop>>", self._on_drop_open_directory)
+        except Exception:
+            pass
 
         # ---- top button bar ----
         b_frame = Frame(container)
@@ -852,14 +857,7 @@ class ImageCaptionApp:
             options["initialdir"] = initial_dir
         return options
 
-    def load_images(self):
-        directory = filedialog.askdirectory(**self._folder_dialog_options())
-        if not directory:
-            if not self.image_files:
-                messagebox.showinfo("No Images", "No directory selected.")
-                self.root.quit()
-            return
-
+    def _open_directory(self, directory: str, quit_on_failure: bool = False) -> bool:
         # Drain any in-flight thumbnail work before switching DB.
         self.thumb_view.set_images([], 0)
 
@@ -873,8 +871,9 @@ class ImageCaptionApp:
 
         if not found:
             messagebox.showinfo("No Images", "No images found in the selected directory.")
-            self.root.quit()
-            return
+            if quit_on_failure:
+                self.root.quit()
+            return False
 
         # open DB and sync
         self.db.open(directory)
@@ -899,10 +898,45 @@ class ImageCaptionApp:
             self.thumb_view.set_images(self.image_files, self.image_index)
 
         self._start_watcher()
+        return True
+
+    def load_images(self):
+        directory = filedialog.askdirectory(**self._folder_dialog_options())
+        if not directory:
+            if not self.image_files:
+                messagebox.showinfo("No Images", "No directory selected.")
+                self.root.quit()
+            return
+        self._open_directory(directory, quit_on_failure=not self.image_files)
 
     def open_folder(self):
-        self.load_images()
-        self.clear_filter()
+        directory = filedialog.askdirectory(**self._folder_dialog_options())
+        if directory and self._open_directory(directory):
+            self.clear_filter()
+
+    def _on_drop_open_directory(self, event):
+        try:
+            dropped = self.root.tk.splitlist(event.data)
+        except Exception:
+            dropped = (event.data,)
+
+        paths = [os.path.normpath(path) for path in dropped if path]
+        directory = next((path for path in paths if os.path.isdir(path)), None)
+        if directory is None:
+            file_path = next((path for path in paths if os.path.isfile(path)), None)
+            if file_path is not None:
+                directory = os.path.dirname(file_path)
+        if not directory:
+            if paths:
+                messagebox.showwarning(
+                    "Open folder",
+                    "Drop a folder or file from Finder or Explorer to open its folder.",
+                )
+            return "break"
+
+        if self._open_directory(directory):
+            self.clear_filter()
+        return "break"
 
     def create_subfolder(self):
         if not self.image_directory:
