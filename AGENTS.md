@@ -123,11 +123,12 @@ image_caption_utility/
 | Module | Description | Current test status |
 | --- | --- | --- |
 | `main.py` | Thin compatibility launcher that adds `src/` to `sys.path` and runs the app | smoke tested |
-| `src/image_caption_utility/app.py` | Tkinter UI, image navigation, file operations, filtering, folder watcher, app lifecycle | smoke import only |
-| `src/image_caption_utility/captioning.py` | LLM settings, image data URL encoding, `/models`, `/chat/completions`, single/batch caption workers | smoke tested |
+| `src/image_caption_utility/app.py` | Tkinter UI, image navigation, file operations, filtering, folder watcher, app lifecycle, title/path updates, list-view length display, and file-operation logging | smoke import only |
+| `src/image_caption_utility/captioning.py` | YAML-backed LLM/app settings, image data URL encoding, `/models`, `/chat/completions`, three-output caption parsing/saving, and caption worker logging | smoke tested |
 | `src/image_caption_utility/metadata.py` | Extracts embedded text from EXIF, PNG info chunks, and ComfyUI prompt JSON | smoke import only |
-| `src/image_caption_utility/db.py` | SQLite DB for image rows, caption cache, and thumbnails; background thumbnail worker | smoke import only |
-| `src/image_caption_utility/thumbnails.py` | Virtualized thumbnail grid, scrolling, keyboard navigation, thumbnail worker polling | smoke import only |
+| `src/image_caption_utility/db.py` | SQLite DB for image rows, caption cache, thumbnail cache, and sidecar completeness state (`0/1/2`) | smoke import only |
+| `src/image_caption_utility/thumbnails.py` | Virtualized thumbnail grid, scrolling, keyboard navigation, thumbnail worker polling, and red/yellow/green completeness dots | smoke import only |
+| `src/image_caption_utility/logging_utils.py` | Rotating file logger setup plus uncaught exception hooks for app and worker threads | smoke import via `main` |
 
 ## 8. Known Patterns & Gotchas
 
@@ -154,9 +155,27 @@ image_caption_utility/
 8. **Threading:** `captioning.py`, `thumbnails.py`, and watchdog integration use
    background threads. UI updates must return to the Tk main thread via
    `root.after`.
-9. **Path model:** `db.py` stores image paths relative to the opened folder with
-   forward slashes, even on macOS/Windows-style displays.
-10. **Do not casually rewrite tracked settings:** Preserve
+9. **Structured caption contract:** The current prompt expects a strict
+   `BLOCK 1 / BLOCK 2 / BLOCK 3` response. If the model returns an incomplete
+   three-block reply, the app now raises a visible error and logs it instead of
+   silently mixing partial text with fallback tag generations. Increase
+   `max_tokens` in the endpoint profile before treating it as a parsing bug.
+10. **Caption completeness state:** `db.py` stores `has_caption` as
+    `0 = no txt`, `1 = txt exists but tag/ponytags incomplete`, `2 = all three
+    sidecars exist and are non-empty`. Thumbnail dots use red/yellow/green for
+    these states.
+11. **List length column:** The list view length column now shows
+    `txt/tag/ponytags` byte sizes, not just `.txt` length.
+12. **Logging:** Runtime logs are written to
+    `logs/image_caption_utility.log`. File saves, rename/move/delete actions,
+    LLM processing start/finish, and uncaught exceptions should leave traces
+    there.
+13. **Path model:** `db.py` stores image paths relative to the opened folder with
+    forward slashes, even on macOS/Windows-style displays.
+14. **Tkinter/macOS residual issue:** The thumbnail grid still has unreliable
+    trackpad gesture scrolling on macOS/Tkinter even after event-binding
+    improvements. Treat this as an open UI bug, not a resolved behavior.
+15. **Do not casually rewrite tracked settings:** Preserve
     `auto_caption_settings.yaml` unless the task is explicitly about settings
     migration or sanitization.
 

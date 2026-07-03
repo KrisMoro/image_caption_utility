@@ -5,7 +5,7 @@ Schema (table: images):
     id           INTEGER PRIMARY KEY AUTOINCREMENT
     rel_path     TEXT UNIQUE NOT NULL   -- relative to image_directory (as shown in listbox)
     mtime        REAL NOT NULL          -- os.path.getmtime at last sync
-    has_caption  INTEGER NOT NULL DEFAULT 0
+    has_caption  INTEGER NOT NULL DEFAULT 0  -- 0=none, 1=partial, 2=complete
     caption_text TEXT NOT NULL DEFAULT ''
     thumb        BLOB                   -- JPEG bytes, NULL = not yet generated
 
@@ -202,13 +202,23 @@ class ImageDB:
             cur = self._conn.execute(query, params)
             return cur.fetchall()
 
-    def get_caption_lengths(self) -> dict[str, int]:
-        """Return {rel_path: character count of caption_text} for all rows."""
+    def get_caption_lengths(self) -> dict[str, tuple[int, int, int]]:
+        """Return {rel_path: (txt_bytes, tag_bytes, pony_bytes)} for all rows."""
         with self._lock:
-            cur = self._conn.execute(
-                "SELECT rel_path, LENGTH(caption_text) AS n FROM images"
+            cur = self._conn.execute("SELECT rel_path FROM images")
+            rel_paths = [r["rel_path"] for r in cur]
+        result: dict[str, tuple[int, int, int]] = {}
+        for rp in rel_paths:
+            abs_path = self._abs(rp)
+            txt_path = os.path.splitext(abs_path)[0] + ".txt"
+            tag_path = os.path.splitext(abs_path)[0] + ".tag"
+            pony_path = os.path.splitext(abs_path)[0] + ".ponytags"
+            result[rp] = (
+                os.path.getsize(txt_path) if os.path.exists(txt_path) else 0,
+                os.path.getsize(tag_path) if os.path.exists(tag_path) else 0,
+                os.path.getsize(pony_path) if os.path.exists(pony_path) else 0,
             )
-            return {r["rel_path"]: int(r["n"] or 0) for r in cur}
+        return result
 
     def get_by_rel(self, rel_path: str) -> sqlite3.Row | None:
         with self._lock:
@@ -280,7 +290,8 @@ class ImageDB:
     # ------------------------------------------------------------------
 
     def update_caption(self, rel_path: str, caption_text: str):
-        has = 1 if caption_text.strip() else 0
+        abs_path = self._abs(rel_path)
+        _, has = self._read_caption(abs_path)
         with self._lock:
             self._conn.execute(
                 """UPDATE images
@@ -368,7 +379,13 @@ class ImageDB:
             try:
                 with open(txt_path, "r", encoding="utf-8") as f:
                     text = f.read()
-                return text, (1 if text.strip() else 0)
+                if not text.strip():
+                    return text, 0
+                tag_path = os.path.splitext(abs_image_path)[0] + ".tag"
+                pony_path = os.path.splitext(abs_image_path)[0] + ".ponytags"
+                has_tag = os.path.exists(tag_path) and os.path.getsize(tag_path) > 0
+                has_pony = os.path.exists(pony_path) and os.path.getsize(pony_path) > 0
+                return text, (2 if has_tag and has_pony else 1)
             except OSError:
                 pass
         return "", 0

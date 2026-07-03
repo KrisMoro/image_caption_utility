@@ -1,5 +1,6 @@
 ﻿import os
 import queue
+import traceback
 from tkinter import *
 from tkinter import ttk
 from tkinter import filedialog, messagebox, simpledialog
@@ -15,6 +16,7 @@ from .db import ImageDB
 from .thumbnails import ThumbnailView
 from .metadata import extract_caption
 from .captioning import AutoCaptioner
+from .logging_utils import get_logger
 
 try:
     from watchdog.observers import Observer
@@ -26,6 +28,7 @@ except Exception:                       # watchdog optional / missing
     _WATCHDOG_OK = False
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+logger = get_logger("app")
 
 
 class _NewFileHandler(FileSystemEventHandler):
@@ -114,7 +117,6 @@ class _AppSettingsDialog(Toplevel):
 class ImageCaptionApp:
     def __init__(self, root):
         self.root = root
-        self._update_window_title()
 
         # ---- DB / state ----
         self.db = ImageDB()
@@ -130,6 +132,7 @@ class ImageCaptionApp:
         self.original_image:       Image.Image | None = None
         self.photo:                ImageTk.PhotoImage | None = None
         self.pending_caption_outputs: CaptionOutputs | None = None
+        self._update_window_title()
 
         self.view_mode = "list"
 
@@ -365,9 +368,9 @@ class ImageCaptionApp:
             selectmode="browse",
         )
         self.file_list.heading("path", text="File", command=lambda: self._sort_by_column("path"))
-        self.file_list.heading("len", text="Len", command=lambda: self._sort_by_column("len"))
+        self.file_list.heading("len", text="TXT/TAG/PONY", command=lambda: self._sort_by_column("len"))
         self.file_list.column("path", anchor="w", stretch=True)
-        self.file_list.column("len", anchor="e", width=56, stretch=False, minwidth=40)
+        self.file_list.column("len", anchor="e", width=120, stretch=False, minwidth=100)
         self.file_list.grid(row=2, column=0, sticky="nsew", padx=(2, 0), pady=2)
         self.file_list.bind("<<TreeviewSelect>>", self.on_file_select)
         self.file_list.bind("<FocusOut>", lambda e: self.root.after_idle(self.restore_listbox_selection))
@@ -457,7 +460,7 @@ class ImageCaptionApp:
         tv.delete(*tv.get_children())
         lengths = self.db.get_caption_lengths()
         for rp in self.image_files:
-            tv.insert("", END, iid=rp, values=(self._reldisp(rp), lengths.get(rp, 0)))
+            tv.insert("", END, iid=rp, values=(self._reldisp(rp), self._caption_lengths_text(lengths.get(rp, (0, 0, 0)))))
 
     def _sort_by_column(self, col: str):
         """Sort self.image_files by column; toggle direction when same column."""
@@ -487,7 +490,7 @@ class ImageCaptionApp:
         if col == "path":
             key = lambda rp: self._reldisp(rp).lower()
         else:
-            key = lambda rp: (lengths.get(rp, 0), self._reldisp(rp).lower())
+            key = lambda rp: (sum(lengths.get(rp, (0, 0, 0))), self._reldisp(rp).lower())
         self.image_files.sort(key=key, reverse=rev)
         tv = self.file_list
         existing = set(tv.get_children(""))
@@ -496,7 +499,7 @@ class ImageCaptionApp:
                 tv.move(rp, "", i)
             else:
                 tv.insert("", i, iid=rp,
-                          values=(self._reldisp(rp), lengths.get(rp, 0)))
+                          values=(self._reldisp(rp), self._caption_lengths_text(lengths.get(rp, (0, 0, 0)))))
         if cur_rp and cur_rp in self.image_files:
             self.image_index = self.image_files.index(cur_rp)
         else:
@@ -506,6 +509,11 @@ class ImageCaptionApp:
         r"""Relative path for display in file list (backslash, root = \)."""
         if not rp or rp == ".": return "\\"
         return rp.replace("/", "\\")
+
+    @staticmethod
+    def _caption_lengths_text(lengths: tuple[int, int, int]) -> str:
+        txt_len, tag_len, pony_len = lengths
+        return f"{txt_len}/{tag_len}/{pony_len}"
 
     # ==================================================================
     # Image display
@@ -655,10 +663,12 @@ class ImageCaptionApp:
                 ponytags=self.pending_caption_outputs.ponytags,
             )
             write_caption_outputs(abs_path, outputs)
+            logger.info("Saved generated caption sidecars for %s", abs_path)
             self.pending_caption_outputs = None
         elif caption != previous:
             with open(self.current_caption_file, "w", encoding="utf-8") as f:
                 f.write(caption)
+            logger.info("Saved caption file %s", self.current_caption_file)
         if not self.current_image:
             return
         # Keep DB caption_text / has_caption aligned with the editor (same as on disk).
@@ -668,7 +678,8 @@ class ImageCaptionApp:
         if self.file_list.exists(rp):
             vals = self.file_list.item(rp, "values")
             disp = vals[0] if vals else self._reldisp(rp)
-            self.file_list.item(rp, values=(disp, len(caption)))
+            lengths = self.db.get_caption_lengths()
+            self.file_list.item(rp, values=(disp, self._caption_lengths_text(lengths.get(rp, (0, 0, 0)))))
         if self._sort_state["col"] == "len":
             self._apply_current_sort()
 
@@ -973,10 +984,12 @@ class ImageCaptionApp:
         except FileExistsError:
             messagebox.showerror("Error", f"Folder '{name}' already exists.")
         except OSError as e:
+            logger.exception("Failed to create subfolder %s", new_path)
             messagebox.showerror("Error", str(e))
         else:
             rel = os.path.relpath(new_path, self.image_directory)
             self._append_subdir(self._reldisp(rel))
+            logger.info("Created subfolder %s", new_path)
 
     # ==================================================================
     # Filesystem watcher (additions only)
@@ -1040,7 +1053,7 @@ class ImageCaptionApp:
         self.image_files.append(rp)
         lengths = self.db.get_caption_lengths()
         self.file_list.insert("", END, iid=rp,
-                              values=(self._reldisp(rp), lengths.get(rp, 0)))
+                              values=(self._reldisp(rp), self._caption_lengths_text(lengths.get(rp, (0, 0, 0)))))
 
         # Reapply current sort (cheap move()) or fall back to path order.
         if self._sort_state.get("col"):
@@ -1104,10 +1117,12 @@ class ImageCaptionApp:
                 if os.path.exists(old_sidecar):
                     os.rename(old_sidecar, new_sidecar)
         except Exception as e:
+            logger.exception("Rename failed for %s -> %s", old_ap, new_ap)
             messagebox.showerror("Rename error", str(e))
             self.file_entry.delete(0, END)
             self.file_entry.insert(0, old_base)
             return
+        logger.info("Renamed image %s -> %s", old_ap, new_ap)
 
         new_rp = self.db._rel(new_ap)
         self.db.rename(old_rp, new_rp)
@@ -1160,10 +1175,12 @@ class ImageCaptionApp:
                 if os.path.exists(old_sidecar):
                     os.rename(old_sidecar, new_sidecar)
         except Exception as e:
+            logger.exception("Move failed for %s -> %s", old_ap, new_ap)
             messagebox.showerror("Move error", str(e))
             db_dir = os.path.dirname(old_rp)
             self.dir_entry.set(self._reldisp(db_dir) if db_dir else "\\")
             return
+        logger.info("Moved image %s -> %s", old_ap, new_ap)
 
         self.db.rename(old_rp, new_rp)
         self._update_path_in_lists(old_rp, new_rp)
@@ -1208,6 +1225,7 @@ class ImageCaptionApp:
             if os.path.exists(del_path):
                 os.remove(del_path)
         except Exception as e:
+            logger.exception("Delete failed for image %s", del_path)
             messagebox.showerror("Delete Error", str(e))
             return
         try:
@@ -1215,8 +1233,10 @@ class ImageCaptionApp:
                 if os.path.exists(sidecar_path):
                     os.remove(sidecar_path)
         except Exception as e:
+            logger.exception("Delete failed for sidecars of %s", del_path)
             messagebox.showerror("Delete Error", str(e))
             return
+        logger.info("Deleted image and sidecars for %s", del_path)
 
         self.db.delete(del_rp)
 
@@ -1270,6 +1290,7 @@ class ImageCaptionApp:
                             f.write(new_content)
                         self.db.update_caption(rp, new_content)
                         self.thumb_view.refresh_caption_dot(rp)
+                        logger.info("Find/replace updated caption file %s", cap_file)
 
             if self._sort_state["col"] == "len":
                 self._apply_current_sort()
@@ -1402,6 +1423,14 @@ def keypress(e):
 def run():
     """Start the Tkinter desktop application."""
     root = TkinterDnD.Tk()
+    def _report_callback_exception(exc_type, exc_value, exc_traceback):
+        logger.error(
+            "Tk callback exception:\n%s",
+            "".join(traceback.format_exception(exc_type, exc_value, exc_traceback)).rstrip(),
+        )
+        messagebox.showerror("Application error", str(exc_value))
+
+    root.report_callback_exception = _report_callback_exception
     root.bind_all("<KeyPress>", keypress)
     install_text_context_menu(root)
     app = ImageCaptionApp(root)

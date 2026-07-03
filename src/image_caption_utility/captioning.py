@@ -35,11 +35,14 @@ from tkinter import (
 from tkinter import ttk, messagebox
 
 from PIL import Image
+from .logging_utils import get_logger
 
 
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
+
+logger = get_logger("captioning")
 
 _SETTINGS_NAME = "auto_caption_settings.yaml"
 _APP_SECTION = "app"
@@ -210,7 +213,16 @@ def _format_yaml_scalar(value: str) -> str:
 def _dump_settings_document(document: dict[str, dict[str, str]], path: str | None = None) -> str:
     path = path or settings_path()
     lines: list[str] = []
-    for section_name in (_APP_SECTION, _PROMPTS_SECTION):
+    preferred_order = [_APP_SECTION, _PROMPTS_SECTION, _SECTION]
+    ordered_names = []
+    for section_name in preferred_order:
+        if section_name in document:
+            ordered_names.append(section_name)
+    for section_name in document:
+        if section_name not in ordered_names:
+            ordered_names.append(section_name)
+
+    for section_name in ordered_names:
         section = document.get(section_name, {})
         if not section:
             continue
@@ -533,6 +545,11 @@ def parse_caption_outputs(response_text: str) -> CaptionOutputs | None:
     )
 
 
+def _expects_block_output(prompts: PromptSettings) -> bool:
+    system_prompt = prompts.system_prompt.upper()
+    return "[BLOCK 1" in system_prompt and "[BLOCK 2" in system_prompt and "[BLOCK 3" in system_prompt
+
+
 def _request_caption(
     settings: LLMSettings,
     system_prompt: str,
@@ -659,6 +676,17 @@ def generate_caption_outputs(
     parsed = parse_caption_outputs(combined)
     if parsed is not None:
         return parsed
+    if _expects_block_output(prompts):
+        logger.error(
+            "Structured caption response could not be parsed for %s. Response head: %r",
+            image_path,
+            combined[:500],
+        )
+        raise RuntimeError(
+            "The model returned an incomplete or malformed 3-block response. "
+            "No files were written to avoid mixing partial text with fallback tags. "
+            "Increase max_tokens in the LLM profile and try again."
+        )
 
     # Fallback for simpler prompts that ask for only one caption.
     return CaptionOutputs(
@@ -962,16 +990,20 @@ class AutoCaptioner:
         image_path: str,
     ):
         try:
+            logger.info("Starting LLM caption generation for %s", image_path)
             outputs = generate_caption_outputs(settings, prompts, image_path)
+            logger.info("LLM caption generation finished for %s", image_path)
             self.app.root.after(0, self._on_success, rel_path, image_path, outputs)
         except Exception as exc:  # surface any failure to the user
+            logger.exception("LLM caption generation failed for %s", image_path)
             self.app.root.after(0, self._on_error, str(exc))
 
     def _on_success(self, rel_path: str, image_path: str, outputs: CaptionOutputs):
         self._set_busy(False)
         # Still on the same image: show it in the editor for review/save.
         if self.app.current_image == rel_path:
-            self.app.pending_caption_outputs = outputs
+            self._persist_to_image(rel_path, image_path, outputs, False)
+            self.app.pending_caption_outputs = None
             self.app.text_area.config(state=NORMAL)
             self.app.text_area.delete("1.0", END)
             self.app.text_area.insert("1.0", outputs.txt)
@@ -990,7 +1022,12 @@ class AutoCaptioner:
         app = self.app
         try:
             write_caption_outputs(image_path, outputs)
+            logger.info(
+                "Saved LLM outputs for %s (.txt/.tag/.ponytags)",
+                image_path,
+            )
         except OSError as exc:
+            logger.exception("Failed to save LLM outputs for %s", image_path)
             if notify:
                 messagebox.showerror(
                     "Auto-caption save failed",
@@ -1010,7 +1047,11 @@ class AutoCaptioner:
         if app.file_list.exists(rel_path):
             vals = app.file_list.item(rel_path, "values")
             disp = vals[0] if vals else app._reldisp(rel_path)
-            app.file_list.item(rel_path, values=(disp, len(outputs.txt)))
+            lengths = app.db.get_caption_lengths()
+            app.file_list.item(
+                rel_path,
+                values=(disp, app._caption_lengths_text(lengths.get(rel_path, (0, 0, 0)))),
+            )
         if app._sort_state.get("col") == "len":
             app._apply_current_sort()
         # If this image happens to be the one currently open, refresh the editor.
@@ -1089,8 +1130,11 @@ class AutoCaptioner:
                 break
             image_path = self.app.db._abs(rp)
             try:
+                logger.info("Starting batch LLM caption generation for %s", image_path)
                 outputs = generate_caption_outputs(settings, prompts, image_path)
+                logger.info("Batch LLM caption generation finished for %s", image_path)
             except Exception as exc:
+                logger.exception("Batch LLM caption generation failed for %s", image_path)
                 errors += 1
                 self.app.root.after(0, self._batch_note_error, os.path.basename(image_path), str(exc))
             else:

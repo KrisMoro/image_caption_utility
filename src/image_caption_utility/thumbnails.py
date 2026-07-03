@@ -20,6 +20,7 @@ Key properties:
 
 import io
 import os
+import platform
 import queue
 from collections import OrderedDict
 from tkinter import (Frame, Canvas, Label, Scrollbar, VERTICAL, LEFT, RIGHT,
@@ -49,6 +50,7 @@ SEL_BG   = "#005f87"
 BG       = "#2b2b2b"
 PH_BG    = "#444"
 DOT_HAS  = "#4caf50"
+DOT_PART = "#ffca28"
 DOT_NONE = "#f44336"
 LBL_FG   = "#cccccc"
 
@@ -59,7 +61,11 @@ def _short_name(name: str, cell_w: int, font_px: int = 7) -> str:
 
 
 def _dot_color(has_caption: int) -> str:
-    return DOT_HAS if has_caption else DOT_NONE
+    if has_caption >= 2:
+        return DOT_HAS
+    if has_caption == 1:
+        return DOT_PART
+    return DOT_NONE
 
 
 # ---------------------------------------------------------------------------
@@ -128,9 +134,9 @@ class ThumbnailView:
         self._canvas.config(yscrollcommand=self._on_yview_set)
 
         self._canvas.bind("<Configure>", self._on_canvas_configure)
-
-        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self._canvas.bind(ev, self._on_mousewheel)
+        self._bind_scroll_events(self.frame)
+        self._bind_scroll_events(self._canvas)
+        self._bind_scroll_events(self._scrollbar)
 
         self._canvas.bind("<Left>",    self._key_left)
         self._canvas.bind("<Right>",   self._key_right)
@@ -500,8 +506,7 @@ class ThumbnailView:
         for w in widgets:
             w.bind("<Button-1>",
                    lambda e, rp=rel_path: self._on_click_rp(rp))
-            for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                w.bind(ev, self._on_mousewheel)
+            self._bind_scroll_events(w)
             if self._on_open is not None:
                 w.bind("<Double-Button-1>",
                        lambda e, rp=rel_path: self._on_open(rp))
@@ -571,8 +576,7 @@ class ThumbnailView:
 
         img_lbl.bind("<Button-1>",
                      lambda e, rp=rel_path: self._on_click_rp(rp))
-        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            img_lbl.bind(ev, self._on_mousewheel)
+        self._bind_scroll_events(img_lbl)
         if self._on_open is not None:
             img_lbl.bind("<Double-Button-1>",
                          lambda e, rp=rel_path: self._on_open(rp))
@@ -674,14 +678,28 @@ class ThumbnailView:
                 )
         self._sync_visible()
 
+    def _bind_scroll_events(self, widget):
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(ev, self._on_mousewheel, add="+")
+
     def _on_mousewheel(self, event):
         if not self._rows:
             return "break"
         self._user_scrolled = True
-        if event.num == 4 or getattr(event, "delta", 0) > 0:
-            self._canvas.yview_scroll(-3, "units")
+        if event.num == 4:
+            steps = -3
+        elif event.num == 5:
+            steps = 3
         else:
-            self._canvas.yview_scroll(3, "units")
+            delta = getattr(event, "delta", 0)
+            if not delta:
+                return "break"
+            if platform.system() == "Darwin":
+                units = max(1, int(round(abs(delta))))
+            else:
+                units = max(1, int(abs(delta) / 120))
+            steps = -units if delta > 0 else units
+        self._canvas.yview_scroll(steps, "units")
         self._schedule_scroll_sync()
         return "break"
 

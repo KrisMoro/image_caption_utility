@@ -1,0 +1,11 @@
+llm:
+  base_url: http://127.0.0.1:11433/v1
+  api_key: ""
+  model: Huihui-Qwen3.5-27B-abliterated-4bit-MLX
+  max_tokens: 5000
+  temperature: 0.2
+  timeout: 180.0
+  top_p: 0.9
+  presence_penalty: 0.0
+  repeat_penalty: 1.0
+  vision_image_format: auto

@@ -131,6 +131,58 @@ class ImportSmokeTests(unittest.TestCase):
         self.assertEqual(parsed.tag, "tag_one, tag_two")
         self.assertEqual(parsed.ponytags, "score_9, score_8_up, pony tag")
 
+    def test_llm_settings_save_writes_llm_yaml_section(self):
+        from image_caption_utility.captioning import LLMSettings
+
+        with TemporaryDirectory() as tmp_dir:
+            profile_path = Path(tmp_dir) / "profile.yaml"
+            settings = LLMSettings(
+                base_url="http://127.0.0.1:1234/v1",
+                api_key="secret",
+                model="demo-model",
+                max_tokens=2048,
+                temperature=0.3,
+                timeout=90.0,
+                top_p=0.8,
+                presence_penalty=0.1,
+                repeat_penalty=1.1,
+                vision_image_format="png",
+            )
+
+            settings.save(str(profile_path))
+            content = profile_path.read_text(encoding="utf-8")
+
+            self.assertIn("llm:\n", content)
+            self.assertIn("  base_url: http://127.0.0.1:1234/v1\n", content)
+            self.assertIn("  model: demo-model\n", content)
+
+    def test_db_caption_state_distinguishes_partial_and_complete_sidecars(self):
+        from image_caption_utility.db import ImageDB
+
+        with TemporaryDirectory() as tmp_dir:
+            image_path = Path(tmp_dir) / "sample.png"
+            image_path.write_bytes(b"stub")
+
+            txt_path = image_path.with_suffix(".txt")
+            tag_path = image_path.with_suffix(".tag")
+            pony_path = image_path.with_suffix(".ponytags")
+
+            txt_path.write_text("caption", encoding="utf-8")
+            text, state = ImageDB._read_caption(str(image_path))
+            self.assertEqual(text, "caption")
+            self.assertEqual(state, 1)
+
+            tag_path.write_text("tag1, tag2", encoding="utf-8")
+            pony_path.write_text("score_9, pony", encoding="utf-8")
+            text, state = ImageDB._read_caption(str(image_path))
+            self.assertEqual(text, "caption")
+            self.assertEqual(state, 2)
+
+    def test_caption_lengths_text_formats_all_three_lengths(self):
+        from image_caption_utility.app import ImageCaptionApp
+
+        self.assertEqual(ImageCaptionApp._caption_lengths_text((12, 34, 56)), "12/34/56")
+
 
 if __name__ == "__main__":
     unittest.main()
