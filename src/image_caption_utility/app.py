@@ -10,7 +10,7 @@ import platform
 from deep_translator import GoogleTranslator
 from tkinterdnd2 import TkinterDnD, DND_FILES # for drag-and-drop feature
 
-from .captioning import AppSettings, PromptSettings
+from .captioning import AppSettings, PromptSettings, CaptionOutputs, caption_output_path, caption_output_paths, write_caption_outputs
 from .db import ImageDB
 from .thumbnails import ThumbnailView
 from .metadata import extract_caption
@@ -114,7 +114,7 @@ class _AppSettingsDialog(Toplevel):
 class ImageCaptionApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Image Caption Utility")
+        self._update_window_title()
 
         # ---- DB / state ----
         self.db = ImageDB()
@@ -129,6 +129,7 @@ class ImageCaptionApp:
         self.current_caption_file: str | None = None
         self.original_image:       Image.Image | None = None
         self.photo:                ImageTk.PhotoImage | None = None
+        self.pending_caption_outputs: CaptionOutputs | None = None
 
         self.view_mode = "list"
 
@@ -148,6 +149,12 @@ class ImageCaptionApp:
         root.after(200, root.focus_force)
         self.root.after(700, self._poll_fs_queue)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _update_window_title(self):
+        title = "Image Caption Utility"
+        if self.image_directory:
+            title = f"{title} - {self.image_directory}"
+        self.root.title(title)
 
     # ==================================================================
     # UI construction
@@ -510,7 +517,8 @@ class ImageCaptionApp:
         self.index_label.config(text=f"{self.image_index + 1} of {len(self.image_files)}")
         rp = self.image_files[self.image_index]
         abs_path = self.db._abs(rp)
-        self.current_caption_file = os.path.splitext(abs_path)[0] + ".txt"
+        self.current_caption_file = caption_output_path(abs_path, "txt")
+        self.pending_caption_outputs = None
 
         try:
             self.original_image = Image.open(abs_path)
@@ -618,6 +626,7 @@ class ImageCaptionApp:
     # ==================================================================
 
     def load_caption(self):
+        self.pending_caption_outputs = None
         if os.path.exists(self.current_caption_file):
             with open(self.current_caption_file, "r", encoding="utf-8") as f:
                 caption = f.read()
@@ -638,7 +647,16 @@ class ImageCaptionApp:
                 previous = f.read()
         else:
             previous = ""
-        if caption != previous:
+        if self.pending_caption_outputs and self.current_image:
+            abs_path = self.db._abs(self.current_image)
+            outputs = CaptionOutputs(
+                txt=caption,
+                tag=self.pending_caption_outputs.tag,
+                ponytags=self.pending_caption_outputs.ponytags,
+            )
+            write_caption_outputs(abs_path, outputs)
+            self.pending_caption_outputs = None
+        elif caption != previous:
             with open(self.current_caption_file, "w", encoding="utf-8") as f:
                 f.write(caption)
         if not self.current_image:
@@ -789,6 +807,7 @@ class ImageCaptionApp:
             self.current_image = None
             self.current_caption_file = None
             self.original_image = None
+            self.pending_caption_outputs = None
             self.image_label.config(image="")
             self.text_area.delete(1.0, END)
             self.file_entry.delete(0, END)
@@ -884,6 +903,7 @@ class ImageCaptionApp:
         self.db.update_all_captions(synced_rps)
 
         self.image_directory = directory
+        self._update_window_title()
         self.all_image_files = synced_rps
         self.image_files     = list(synced_rps)
         self.image_index     = 0
@@ -1048,7 +1068,7 @@ class ImageCaptionApp:
             return
         old_rp  = self.current_image
         old_ap  = self.db._abs(old_rp)
-        old_txt = self.current_caption_file
+        old_sidecars = list(caption_output_paths(old_ap).values())
         directory = os.path.dirname(old_ap)
         old_base  = os.path.basename(old_rp)
         new_base  = self.file_entry.get().strip()
@@ -1061,7 +1081,8 @@ class ImageCaptionApp:
             new_base += os.path.splitext(old_base)[1]
 
         new_ap  = os.path.join(directory, new_base)
-        new_txt = os.path.splitext(new_ap)[0] + ".txt"
+        new_txt = caption_output_path(new_ap, "txt")
+        new_sidecars = list(caption_output_paths(new_ap).values())
 
         if new_ap == old_ap:
             return
@@ -1079,8 +1100,9 @@ class ImageCaptionApp:
 
         try:
             os.rename(old_ap, new_ap)
-            if os.path.exists(old_txt):
-                os.rename(old_txt, new_txt)
+            for old_sidecar, new_sidecar in zip(old_sidecars, new_sidecars):
+                if os.path.exists(old_sidecar):
+                    os.rename(old_sidecar, new_sidecar)
         except Exception as e:
             messagebox.showerror("Rename error", str(e))
             self.file_entry.delete(0, END)
@@ -1115,7 +1137,7 @@ class ImageCaptionApp:
 
         old_rp   = self.current_image
         old_ap   = self.db._abs(old_rp)
-        old_txt  = self.current_caption_file
+        old_sidecars = list(caption_output_paths(old_ap).values())
         base     = os.path.basename(old_rp)
         stem     = os.path.splitext(base)[0].lower()
         for f in os.listdir(new_dir):
@@ -1128,13 +1150,15 @@ class ImageCaptionApp:
                 return
 
         new_ap  = os.path.join(new_dir, base)
-        new_txt = os.path.splitext(new_ap)[0] + ".txt"
+        new_txt = caption_output_path(new_ap, "txt")
+        new_sidecars = list(caption_output_paths(new_ap).values())
         new_rp  = self.db._rel(new_ap)
 
         try:
             os.rename(old_ap, new_ap)
-            if os.path.exists(old_txt):
-                os.rename(old_txt, new_txt)
+            for old_sidecar, new_sidecar in zip(old_sidecars, new_sidecars):
+                if os.path.exists(old_sidecar):
+                    os.rename(old_sidecar, new_sidecar)
         except Exception as e:
             messagebox.showerror("Move error", str(e))
             db_dir = os.path.dirname(old_rp)
@@ -1178,7 +1202,7 @@ class ImageCaptionApp:
         cur_idx  = self.image_index
         del_rp   = self.current_image
         del_path = self.db._abs(del_rp)
-        del_txt  = os.path.splitext(del_path)[0] + ".txt"
+        del_sidecars = list(caption_output_paths(del_path).values())
 
         try:
             if os.path.exists(del_path):
@@ -1187,8 +1211,9 @@ class ImageCaptionApp:
             messagebox.showerror("Delete Error", str(e))
             return
         try:
-            if del_txt and os.path.exists(del_txt):
-                os.remove(del_txt)
+            for sidecar_path in del_sidecars:
+                if os.path.exists(sidecar_path):
+                    os.remove(sidecar_path)
         except Exception as e:
             messagebox.showerror("Delete Error", str(e))
             return
@@ -1207,6 +1232,7 @@ class ImageCaptionApp:
         if not self.image_files:
             self.current_image = None
             self.current_caption_file = None
+            self.pending_caption_outputs = None
             self.original_image = None
             self.image_label.config(image="")
             self.text_area.delete(1.0, END)

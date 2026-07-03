@@ -1,0 +1,11 @@
+llm:
+  base_url: http://brainsrv.lan.homeautomations.info:9292/v1
+  api_key: sk-v7HSq9Kic8fFId0lGE4JkI0CYBFx9596fyaaYYqClexhqpOcLYN70FfI35M1jdKX
+  model: heretic-gemma4-31b-q8
+  max_tokens: 1000
+  temperature: 0.2
+  timeout: 180.0
+  top_p: 0.9
+  presence_penalty: 0.0
+  repeat_penalty: 1.0
+  vision_image_format: auto

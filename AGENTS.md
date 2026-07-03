@@ -60,9 +60,9 @@ image_caption_utility/
 ├── README.md                       # User-facing feature and run notes
 ├── GUI_control_hierarchy.md        # UI layout map
 ├── main.py                         # Thin compatibility launcher
-├── auto_caption_settings.ini       # Active profile + shared caption-prompt + app settings
-├── auto_caption_settings.example.ini # Sanitized settings template
-├── llm_endpoints/                  # Per-endpoint LLM profile .ini files
+├── auto_caption_settings.yaml      # Active profile + shared caption-prompt + app settings
+├── auto_caption_settings.example.yaml # Sanitized settings template
+├── llm_endpoints/                  # Per-endpoint LLM profile .yaml files
 ├── src/
 │   └── image_caption_utility/
 │       ├── __init__.py
@@ -114,7 +114,7 @@ image_caption_utility/
   selection, delete/rename/move, and batch auto-captioning are core workflows.
 - Keep repo context updated after meaningful project decisions.
 - Do not copy secrets into Wiki LLM, docs, examples, tests, or logs.
-- Keep `auto_caption_settings.ini` tracked for now because it is currently part
+- Keep `auto_caption_settings.yaml` tracked for now because it is currently part
   of app functionality. Later work may move runtime settings to user-local
   storage or template-based initialization.
 
@@ -140,7 +140,7 @@ image_caption_utility/
 3. **GUI verification:** Full verification requires a desktop Tk session. Import
    smoke tests are useful but do not validate dialogs, drag-and-drop, or image
    rendering.
-4. **Config state:** `auto_caption_settings.ini` is tracked for now and stores
+4. **Config state:** `auto_caption_settings.yaml` is tracked for now and stores
    the selected LLM profile plus app-level options such as dataset picker
    defaults and shared system/user caption prompts.
    Per-endpoint configs live in `llm_endpoints/` and can contain local
@@ -157,7 +157,7 @@ image_caption_utility/
 9. **Path model:** `db.py` stores image paths relative to the opened folder with
    forward slashes, even on macOS/Windows-style displays.
 10. **Do not casually rewrite tracked settings:** Preserve
-    `auto_caption_settings.ini` unless the task is explicitly about settings
+    `auto_caption_settings.yaml` unless the task is explicitly about settings
     migration or sanitization.
 
 ## 9. Verification

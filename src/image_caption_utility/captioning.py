@@ -18,7 +18,6 @@ Public surface used by ``app.py``::
 from __future__ import annotations
 
 import base64
-import configparser
 import io
 import json
 import mimetypes
@@ -42,12 +41,13 @@ from PIL import Image
 # Settings
 # ---------------------------------------------------------------------------
 
-_INI_NAME = "auto_caption_settings.ini"
+_SETTINGS_NAME = "auto_caption_settings.yaml"
 _APP_SECTION = "app"
 _PROMPTS_SECTION = "prompts"
 _SECTION = "llm"
 _PROFILE_DIR = "llm_endpoints"
 _DEFAULT_PROFILE = "default"
+_YAML_EXT = ".yaml"
 
 DEFAULT_SYSTEM_PROMPT = (
     "You write factual image captions in English for image datasets. "
@@ -62,10 +62,45 @@ DEFAULT_USER_PROMPT = (
     "speculation."
 )
 
+DEFAULT_TAG_SYSTEM_PROMPT = (
+    "You write booru-style image tags for image datasets. Return one plain-text "
+    "comma-separated tag list only. No sentences, no markdown, no explanations."
+)
+
+DEFAULT_TAG_USER_PROMPT = (
+    "Describe this image as concise booru tags. Use lowercase comma-separated "
+    "tags, include subject, appearance, clothing, pose, setting, style, and "
+    "technical tags when clearly visible."
+)
+
+DEFAULT_PONY_TAG_SYSTEM_PROMPT = (
+    "You write ponybooru-style image tags for image datasets. Return one plain-text "
+    "comma-separated tag list only. No sentences, no markdown, no explanations."
+)
+
+DEFAULT_PONY_TAG_USER_PROMPT = (
+    "Describe this image as ponybooru tags. Use lowercase comma-separated tags, "
+    "prefer My Little Pony and pony-specific taxonomy when relevant, and still "
+    "include composition, setting, style, and technical tags that are clearly visible."
+)
+
+CAPTION_OUTPUT_EXTENSIONS = {
+    "txt": ".txt",
+    "tag": ".tag",
+    "ponytags": ".ponytags",
+}
+
+
+@dataclass(frozen=True)
+class CaptionOutputs:
+    txt: str
+    tag: str
+    ponytags: str
+
 
 def settings_path() -> str:
-    """Path to the tracked .ini stored in the repository root for now."""
-    return str(repo_root() / _INI_NAME)
+    """Path to the tracked YAML settings file stored in the repository root."""
+    return str(repo_root() / _SETTINGS_NAME)
 
 
 def repo_root() -> Path:
@@ -74,12 +109,12 @@ def repo_root() -> Path:
 
 
 def endpoint_profiles_dir() -> str:
-    """Directory containing per-endpoint LLM profile .ini files."""
+    """Directory containing per-endpoint LLM profile YAML files."""
     return str(repo_root() / _PROFILE_DIR)
 
 
 def _profile_path(profile_name: str) -> Path:
-    return Path(endpoint_profiles_dir()) / f"{profile_name}.ini"
+    return Path(endpoint_profiles_dir()) / f"{profile_name}{_YAML_EXT}"
 
 
 def _validate_profile_name(profile_name: str) -> str:
@@ -102,9 +137,114 @@ def available_endpoint_profiles() -> list[str]:
         return []
     return sorted(
         path.stem
-        for path in profile_dir.glob("*.ini")
+        for path in profile_dir.glob(f"*{_YAML_EXT}")
         if path.is_file()
     )
+
+
+def _strip_yaml_quotes(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        inner = value[1:-1]
+        if value[0] == "'":
+            return inner.replace("''", "'")
+        return bytes(inner, "utf-8").decode("unicode_escape")
+    return value
+
+
+def _load_settings_document(path: str | None = None) -> dict[str, dict[str, str]]:
+    path = path or settings_path()
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+
+    document: dict[str, dict[str, str]] = {}
+    current_section: str | None = None
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        section_match = re.fullmatch(r"([A-Za-z0-9_]+):\s*", stripped)
+        if section_match and not raw_line.startswith(" "):
+            current_section = section_match.group(1)
+            document.setdefault(current_section, {})
+            index += 1
+            continue
+        if current_section is None:
+            index += 1
+            continue
+        key_match = re.fullmatch(r"  ([A-Za-z0-9_]+):\s*(.*)", raw_line)
+        if not key_match:
+            index += 1
+            continue
+        key, value = key_match.groups()
+        if value == "|":
+            block_lines: list[str] = []
+            index += 1
+            while index < len(lines):
+                block_line = lines[index]
+                if block_line.startswith("    "):
+                    block_lines.append(block_line[4:])
+                    index += 1
+                    continue
+                if block_line == "":
+                    block_lines.append("")
+                    index += 1
+                    continue
+                break
+            document[current_section][key] = "\n".join(block_lines).rstrip("\n")
+            continue
+        document[current_section][key] = _strip_yaml_quotes(value)
+        index += 1
+    return document
+
+
+def _format_yaml_scalar(value: str) -> str:
+    return value if value else '""'
+
+
+def _dump_settings_document(document: dict[str, dict[str, str]], path: str | None = None) -> str:
+    path = path or settings_path()
+    lines: list[str] = []
+    for section_name in (_APP_SECTION, _PROMPTS_SECTION):
+        section = document.get(section_name, {})
+        if not section:
+            continue
+        lines.append(f"{section_name}:")
+        for key, value in section.items():
+            value = value or ""
+            if "\n" in value:
+                lines.append(f"  {key}: |")
+                lines.extend(f"    {line}" for line in value.splitlines())
+            else:
+                lines.append(f"  {key}: {_format_yaml_scalar(value)}")
+        lines.append("")
+    Path(path).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return path
+
+
+def _coerce_str(value, default: str) -> str:
+    if value is None:
+        return default
+    return str(value)
+
+
+def _load_yaml_section(path: str, section_name: str) -> dict[str, str]:
+    document = _load_settings_document(path)
+    section = document.get(section_name)
+    if not isinstance(section, dict):
+        return {}
+    return {str(key): _coerce_str(value, "") for key, value in section.items()}
+
+
+def _dump_yaml_section(path: str, section_name: str, values: dict[str, str]) -> str:
+    document = _load_settings_document(path)
+    document[section_name] = values
+    return _dump_settings_document(document, path)
 
 
 @dataclass
@@ -116,15 +256,11 @@ class AppSettings:
     def load(cls, path: str | None = None) -> "AppSettings":
         path = path or settings_path()
         defaults = cls()
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(path, encoding="utf-8")
-        except (OSError, configparser.Error):
-            return defaults
-        if not parser.has_section(_APP_SECTION):
+        document = _load_settings_document(path)
+        if _APP_SECTION not in document:
             return defaults
 
-        sec = parser[_APP_SECTION]
+        sec = document[_APP_SECTION]
         selected = sec.get("selected_profile", defaults.selected_profile).strip()
         try:
             selected = _validate_profile_name(selected or _DEFAULT_PROFILE)
@@ -137,15 +273,12 @@ class AppSettings:
 
     def save(self, path: str | None = None) -> str:
         path = path or settings_path()
-        parser = configparser.ConfigParser()
-        parser.read(path, encoding="utf-8")
-        parser[_APP_SECTION] = {
+        document = _load_settings_document(path)
+        document[_APP_SECTION] = {
             "selected_profile": self.selected_profile,
             "dataset_start_dir": self.dataset_start_dir,
         }
-        with open(path, "w", encoding="utf-8") as handle:
-            parser.write(handle)
-        return path
+        return _dump_settings_document(document, path)
 
 
 @dataclass
@@ -157,15 +290,11 @@ class PromptSettings:
     def load(cls, path: str | None = None) -> "PromptSettings":
         path = path or settings_path()
         defaults = cls()
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(path, encoding="utf-8")
-        except (OSError, configparser.Error):
-            return defaults
-        if not parser.has_section(_PROMPTS_SECTION):
+        document = _load_settings_document(path)
+        if _PROMPTS_SECTION not in document:
             return defaults
 
-        sec = parser[_PROMPTS_SECTION]
+        sec = document[_PROMPTS_SECTION]
         return cls(
             system_prompt=sec.get("system_prompt", defaults.system_prompt),
             user_prompt=sec.get("user_prompt", defaults.user_prompt),
@@ -175,19 +304,16 @@ class PromptSettings:
         path = path or settings_path()
         app_settings = AppSettings.load(path)
         app_settings.selected_profile = selected_profile
-        parser = configparser.ConfigParser()
-        parser.read(path, encoding="utf-8")
-        parser[_APP_SECTION] = {
+        document = _load_settings_document(path)
+        document[_APP_SECTION] = {
             "selected_profile": app_settings.selected_profile,
             "dataset_start_dir": app_settings.dataset_start_dir,
         }
-        parser[_PROMPTS_SECTION] = {
+        document[_PROMPTS_SECTION] = {
             "system_prompt": self.system_prompt,
             "user_prompt": self.user_prompt,
         }
-        with open(path, "w", encoding="utf-8") as handle:
-            parser.write(handle)
-        return path
+        return _dump_settings_document(document, path)
 
 
 def load_active_settings() -> tuple["AppSettings", "LLMSettings", "PromptSettings"]:
@@ -218,15 +344,10 @@ class LLMSettings:
         defaults = cls()
         if not os.path.exists(path):
             return defaults
-        parser = configparser.ConfigParser()
-        try:
-            parser.read(path, encoding="utf-8")
-        except (OSError, configparser.Error):
-            return defaults
-        if not parser.has_section(_SECTION):
+        sec = _load_yaml_section(path, _SECTION)
+        if not sec:
             return defaults
 
-        sec = parser[_SECTION]
         values = asdict(defaults)
         for f in fields(cls):
             if f.name not in sec:
@@ -246,11 +367,11 @@ class LLMSettings:
     def save(self, path: str | None = None) -> str:
         path = path or settings_path()
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        parser = configparser.ConfigParser()
-        parser[_SECTION] = {k: str(v) for k, v in asdict(self).items()}
-        with open(path, "w", encoding="utf-8") as f:
-            parser.write(f)
-        return path
+        return _dump_yaml_section(
+            path,
+            _SECTION,
+            {k: str(v) for k, v in asdict(self).items()},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -331,8 +452,94 @@ def list_models(settings: "LLMSettings", timeout: float = 5.0) -> list[str]:
     return ids
 
 
-def generate_caption(settings: LLMSettings, prompts: PromptSettings, image_path: str) -> str:
-    """Send the image to the LLM and return a plain-text English caption.
+def caption_output_path(image_path: str, kind: str) -> str:
+    """Return the sidecar path for one generated caption output."""
+    try:
+        extension = CAPTION_OUTPUT_EXTENSIONS[kind]
+    except KeyError as exc:
+        raise ValueError(f"Unknown caption output kind: {kind}") from exc
+    return os.path.splitext(image_path)[0] + extension
+
+
+def caption_output_paths(image_path: str) -> dict[str, str]:
+    """Return all generated sidecar paths for an image."""
+    return {
+        kind: caption_output_path(image_path, kind)
+        for kind in CAPTION_OUTPUT_EXTENSIONS
+    }
+
+
+def missing_caption_outputs(image_path: str) -> list[str]:
+    """Return caption outputs that are missing or blank on disk."""
+    missing: list[str] = []
+    for kind, path in caption_output_paths(image_path).items():
+        if not os.path.exists(path):
+            missing.append(kind)
+            continue
+        try:
+            if not Path(path).read_text(encoding="utf-8").strip():
+                missing.append(kind)
+        except OSError:
+            missing.append(kind)
+    return missing
+
+
+def write_caption_outputs(image_path: str, outputs: CaptionOutputs):
+    """Persist all generated caption outputs next to the image."""
+    payloads = {
+        "txt": outputs.txt,
+        "tag": outputs.tag,
+        "ponytags": outputs.ponytags,
+    }
+    for kind, path in caption_output_paths(image_path).items():
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(payloads[kind])
+
+
+def _clean_block_content(text: str) -> str:
+    lines = text.strip().splitlines()
+    while lines and re.fullmatch(r"[-\s]+", lines[0]):
+        lines.pop(0)
+    while lines and re.fullmatch(r"[-\s]+", lines[-1]):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def parse_caption_outputs(response_text: str) -> CaptionOutputs | None:
+    """Parse a 3-block LLM response into txt/tag/ponytags outputs.
+
+    Expected markers look like ``[BLOCK 1: ...]``, ``[BLOCK 2: ...]``,
+    ``[BLOCK 3: ...]`` with arbitrary titles after the number.
+    """
+    matches = list(
+        re.finditer(r"\[\s*BLOCK\s*([123])\s*:[^\]]*\]", response_text, flags=re.IGNORECASE)
+    )
+    if len(matches) < 3:
+        return None
+
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        block_id = match.group(1)
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(response_text)
+        sections[block_id] = _clean_block_content(response_text[start:end])
+
+    if not all(sections.get(block_id) for block_id in ("1", "2", "3")):
+        return None
+    return CaptionOutputs(
+        txt=sections["1"],
+        tag=sections["2"],
+        ponytags=sections["3"],
+    )
+
+
+def _request_caption(
+    settings: LLMSettings,
+    system_prompt: str,
+    user_prompt: str,
+    image_path: str,
+) -> str:
+    """Send the image to the LLM and return one plain-text response.
 
     Raises RuntimeError with a user-facing message on any failure.
     """
@@ -359,11 +566,11 @@ def generate_caption(settings: LLMSettings, prompts: PromptSettings, image_path:
         "repeat_penalty": settings.repeat_penalty,
         "max_tokens": settings.max_tokens,
         "messages": [
-            {"role": "system", "content": prompts.system_prompt},
+            {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": prompts.user_prompt},
+                    {"type": "text", "text": user_prompt},
                     {"type": "image_url", "image_url": {"url": image_url}},
                 ],
             },
@@ -424,6 +631,50 @@ def generate_caption(settings: LLMSettings, prompts: PromptSettings, image_path:
     raise RuntimeError(
         f"LLM returned an empty caption (finish_reason={finish}). Check the model "
         "and the server's sampling settings."
+    )
+
+
+def generate_caption(settings: LLMSettings, prompts: PromptSettings, image_path: str) -> str:
+    """Generate the detailed plain-text caption used by the main editor."""
+    return _request_caption(
+        settings,
+        prompts.system_prompt,
+        prompts.user_prompt,
+        image_path,
+    )
+
+
+def generate_caption_outputs(
+    settings: LLMSettings,
+    prompts: PromptSettings,
+    image_path: str,
+) -> CaptionOutputs:
+    """Generate all caption variants required by the app."""
+    combined = _request_caption(
+        settings,
+        prompts.system_prompt,
+        prompts.user_prompt,
+        image_path,
+    )
+    parsed = parse_caption_outputs(combined)
+    if parsed is not None:
+        return parsed
+
+    # Fallback for simpler prompts that ask for only one caption.
+    return CaptionOutputs(
+        txt=combined,
+        tag=_request_caption(
+            settings,
+            DEFAULT_TAG_SYSTEM_PROMPT,
+            DEFAULT_TAG_USER_PROMPT,
+            image_path,
+        ),
+        ponytags=_request_caption(
+            settings,
+            DEFAULT_PONY_TAG_SYSTEM_PROMPT,
+            DEFAULT_PONY_TAG_USER_PROMPT,
+            image_path,
+        ),
     )
 
 
@@ -711,35 +962,34 @@ class AutoCaptioner:
         image_path: str,
     ):
         try:
-            caption = generate_caption(settings, prompts, image_path)
-            self.app.root.after(0, self._on_success, rel_path, image_path, caption)
+            outputs = generate_caption_outputs(settings, prompts, image_path)
+            self.app.root.after(0, self._on_success, rel_path, image_path, outputs)
         except Exception as exc:  # surface any failure to the user
             self.app.root.after(0, self._on_error, str(exc))
 
-    def _on_success(self, rel_path: str, image_path: str, caption: str):
+    def _on_success(self, rel_path: str, image_path: str, outputs: CaptionOutputs):
         self._set_busy(False)
         # Still on the same image: show it in the editor for review/save.
         if self.app.current_image == rel_path:
+            self.app.pending_caption_outputs = outputs
             self.app.text_area.config(state=NORMAL)
             self.app.text_area.delete("1.0", END)
-            self.app.text_area.insert("1.0", caption)
+            self.app.text_area.insert("1.0", outputs.txt)
             return
         # User moved on: persist the caption to the original image directly,
         # so the result is never lost.
-        self._persist_to_image(rel_path, image_path, caption)
+        self._persist_to_image(rel_path, image_path, outputs)
 
-    def _persist_to_image(self, rel_path: str, image_path: str, caption: str,
+    def _persist_to_image(self, rel_path: str, image_path: str, outputs: CaptionOutputs,
                           notify: bool = True) -> bool:
-        """Write the caption to the original image's sidecar .txt and sync state.
+        """Write generated outputs to sidecar files and sync the main caption state.
 
         Returns True on success. With ``notify`` an info box is shown (used for
         single background generations); the batch run keeps it quiet.
         """
         app = self.app
-        caption_file = os.path.splitext(image_path)[0] + ".txt"
         try:
-            with open(caption_file, "w", encoding="utf-8") as f:
-                f.write(caption)
+            write_caption_outputs(image_path, outputs)
         except OSError as exc:
             if notify:
                 messagebox.showerror(
@@ -750,7 +1000,7 @@ class AutoCaptioner:
 
         # Keep the DB / list / thumbnail dot aligned with what's on disk.
         try:
-            app.db.update_caption(rel_path, caption)
+            app.db.update_caption(rel_path, outputs.txt)
         except Exception:
             pass
         try:
@@ -760,14 +1010,14 @@ class AutoCaptioner:
         if app.file_list.exists(rel_path):
             vals = app.file_list.item(rel_path, "values")
             disp = vals[0] if vals else app._reldisp(rel_path)
-            app.file_list.item(rel_path, values=(disp, len(caption)))
+            app.file_list.item(rel_path, values=(disp, len(outputs.txt)))
         if app._sort_state.get("col") == "len":
             app._apply_current_sort()
         # If this image happens to be the one currently open, refresh the editor.
         if app.current_image == rel_path:
             app.text_area.config(state=NORMAL)
             app.text_area.delete("1.0", END)
-            app.text_area.insert("1.0", caption)
+            app.text_area.insert("1.0", outputs.txt)
 
         if notify:
             messagebox.showinfo(
@@ -794,8 +1044,10 @@ class AutoCaptioner:
             messagebox.showinfo("No images", "Open a folder first.")
             return
         try:
-            rows = app.db.get_all(show_empty=True)
-            missing = {r["rel_path"] for r in rows}
+            missing = {
+                rp for rp in app.all_image_files
+                if missing_caption_outputs(app.db._abs(rp))
+            }
         except Exception as exc:
             messagebox.showerror("Auto-caption", f"Could not query the database: {exc}")
             return
@@ -837,12 +1089,12 @@ class AutoCaptioner:
                 break
             image_path = self.app.db._abs(rp)
             try:
-                caption = generate_caption(settings, prompts, image_path)
+                outputs = generate_caption_outputs(settings, prompts, image_path)
             except Exception as exc:
                 errors += 1
                 self.app.root.after(0, self._batch_note_error, os.path.basename(image_path), str(exc))
             else:
-                self.app.root.after(0, self._persist_to_image, rp, image_path, caption, False)
+                self.app.root.after(0, self._persist_to_image, rp, image_path, outputs, False)
             done += 1
             self.app.root.after(0, self._batch_progress, done, total)
         self.app.root.after(0, self._batch_done, done, total, errors, self._batch_cancel)
