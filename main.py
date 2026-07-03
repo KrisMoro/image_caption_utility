@@ -12,7 +12,7 @@ from tkinterdnd2 import TkinterDnD, DND_FILES # for drag-and-drop feature
 
 from db import ImageDB
 from thumb_view import ThumbnailView
-from extract_text import extract_text_nodes
+from extract_text import extract_caption
 from auto_caption import AutoCaptioner
 
 try:
@@ -463,8 +463,9 @@ class ImageCaptionApp:
             with open(self.current_caption_file, "r", encoding="utf-8") as f:
                 self.text_area.insert("1.0", f.read())
 
-        # populate EXIF tabs with per-node text extracted from the image
-        self.update_exif_tabs(extract_text_nodes(abs_path))
+        # populate EXIF tabs with text extracted from the image
+        extracted = extract_caption(abs_path)
+        self.update_exif_tabs([("", extracted)] if extracted else [])
 
         rp_sel = self.image_files[self.image_index]
         self.file_list.selection_set(rp_sel)
