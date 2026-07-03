@@ -1,7 +1,7 @@
 """Automatic image-caption generation via an external LLM.
 
-Self-contained module: holds the LLM connection settings (persisted as an
-``.ini`` next to the program), a small settings dialog, and the logic that
+Self-contained module: holds the LLM connection settings (persisted in the
+repository root for now), a small settings dialog, and the logic that
 sends the current image to an OpenAI-compatible vision endpoint and returns a
 plain-text English description.
 
@@ -9,7 +9,7 @@ Borrowed in spirit from the Ideogram-Json-Captioner project, but trimmed down:
 we only need a normal English caption (no JSON schema), and we talk to the
 endpoint directly over HTTP so no extra dependency is required.
 
-Public surface used by main.py::
+Public surface used by ``app.py``::
 
     captioner = AutoCaptioner(app)
     captioner.generate_for_current()   # button command
@@ -59,8 +59,10 @@ DEFAULT_USER_PROMPT = (
 
 
 def settings_path() -> str:
-    """Path to the .ini stored in the program folder (next to this module)."""
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), _INI_NAME)
+    """Path to the tracked .ini stored in the repository root for now."""
+    package_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(os.path.dirname(package_dir))
+    return os.path.join(repo_root, _INI_NAME)
 
 
 @dataclass

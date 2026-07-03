@@ -1,5 +1,5 @@
 """
-thumb_view.py — Virtualized thumbnail grid for ImageCaptionApp.
+thumbnails.py - Virtualized thumbnail grid for ImageCaptionApp.
 
 Class ``ThumbnailView`` encapsulates everything related to the thumbnail panel:
 layout, scrolling, virtualization, keyboard/mouse navigation, selection, and
@@ -26,7 +26,7 @@ from tkinter import (Frame, Canvas, Label, Scrollbar, VERTICAL, LEFT, RIGHT,
                      BOTH, X, Y)
 from PIL import Image, ImageTk
 
-from db import ImageDB, ThumbWorker, THUMB_SIZE
+from .db import ImageDB, ThumbWorker, THUMB_SIZE
 
 
 # ---------------------------------------------------------------------------

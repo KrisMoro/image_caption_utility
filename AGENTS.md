@@ -24,7 +24,8 @@ breaking existing GUI workflows.
 - **Filesystem watching:** `watchdog` when available.
 - **Metadata/cache:** SQLite thumbnail database stored as `thumbs.sqlite` in
   opened image folders.
-- **AI captioning:** OpenAI-compatible HTTP API implemented in `auto_caption.py`
+- **AI captioning:** OpenAI-compatible HTTP API implemented in
+  `src/image_caption_utility/captioning.py`
   without the OpenAI Python package.
 
 ## 3. Cross-Platform Path Policy
@@ -33,7 +34,8 @@ This project may be edited on both macOS and Windows. Treat repository-relative
 paths as canonical in code, tests, docs, and agent notes. Absolute paths are
 machine-local hints only.
 
-- Refer to project files as `main.py`, `auto_caption.py`, `tests/...`, etc.
+- Refer to project files as `main.py`, `src/image_caption_utility/...`,
+  `tests/...`, etc.
 - Do not hard-code `/Users/...` or `C:\...` paths into source code.
 - When docs need a local path, place it in a clearly marked local environment
   section.
@@ -57,13 +59,22 @@ image_caption_utility/
 ├── AGENTS.md                       # Repo-local context for coding agents
 ├── README.md                       # User-facing feature and run notes
 ├── GUI_control_hierarchy.md        # UI layout map
-├── main.py                         # Tkinter application shell and workflow
-├── auto_caption.py                 # LLM settings dialog and caption workers
+├── main.py                         # Thin compatibility launcher
 ├── auto_caption_settings.ini       # Tracked functional settings file for now
 ├── auto_caption_settings.example.ini # Sanitized settings template
-├── db.py                           # SQLite image metadata and thumbnail cache
-├── extract_text.py                 # Embedded prompt/caption extraction
-├── thumb_view.py                   # Virtualized thumbnail grid
+├── src/
+│   └── image_caption_utility/
+│       ├── __init__.py
+│       ├── app.py                  # Tkinter application shell and workflow
+│       ├── captioning.py           # LLM settings dialog and caption workers
+│       ├── db.py                   # SQLite image metadata and thumbnail cache
+│       ├── metadata.py             # Embedded prompt/caption extraction
+│       ├── thumbnails.py           # Virtualized thumbnail grid
+│       └── ui/
+│           └── __init__.py         # Placeholder for planned UI split
+├── tests/
+│   ├── __init__.py
+│   └── test_imports.py             # Import/settings smoke tests
 ├── requirements.txt
 ├── screen.png
 └── LICENSE
@@ -76,7 +87,6 @@ only after smoke tests exist.
 
 ```text
 image_caption_utility/
-├── config/
 ├── src/
 │   └── image_caption_utility/
 │       ├── app.py                  # Tk app orchestration
@@ -111,11 +121,12 @@ image_caption_utility/
 
 | Module | Description | Current test status |
 | --- | --- | --- |
-| `main.py` | Tkinter UI, image navigation, file operations, filtering, folder watcher, app lifecycle | smoke import only |
-| `auto_caption.py` | LLM settings, image data URL encoding, `/models`, `/chat/completions`, single/batch caption workers | smoke compile only |
-| `extract_text.py` | Extracts embedded text from EXIF, PNG info chunks, and ComfyUI prompt JSON | smoke compile only |
-| `db.py` | SQLite DB for image rows, caption cache, and thumbnails; background thumbnail worker | smoke compile only |
-| `thumb_view.py` | Virtualized thumbnail grid, scrolling, keyboard navigation, thumbnail worker polling | smoke compile only |
+| `main.py` | Thin compatibility launcher that adds `src/` to `sys.path` and runs the app | smoke tested |
+| `src/image_caption_utility/app.py` | Tkinter UI, image navigation, file operations, filtering, folder watcher, app lifecycle | smoke import only |
+| `src/image_caption_utility/captioning.py` | LLM settings, image data URL encoding, `/models`, `/chat/completions`, single/batch caption workers | smoke tested |
+| `src/image_caption_utility/metadata.py` | Extracts embedded text from EXIF, PNG info chunks, and ComfyUI prompt JSON | smoke import only |
+| `src/image_caption_utility/db.py` | SQLite DB for image rows, caption cache, and thumbnails; background thumbnail worker | smoke import only |
+| `src/image_caption_utility/thumbnails.py` | Virtualized thumbnail grid, scrolling, keyboard navigation, thumbnail worker polling | smoke import only |
 
 ## 8. Known Patterns & Gotchas
 
@@ -137,8 +148,8 @@ image_caption_utility/
    normalize this before improving install/package workflows.
 7. **Metadata extraction history:** `main.py` previously referenced a missing
    `extract_text_nodes`; current code uses `extract_caption()`.
-8. **Threading:** `auto_caption.py`, `thumb_view.py`, and watchdog integration
-   use background threads. UI updates must return to the Tk main thread via
+8. **Threading:** `captioning.py`, `thumbnails.py`, and watchdog integration use
+   background threads. UI updates must return to the Tk main thread via
    `root.after`.
 9. **Path model:** `db.py` stores image paths relative to the opened folder with
    forward slashes, even on macOS/Windows-style displays.
@@ -151,14 +162,14 @@ image_caption_utility/
 Compile all Python modules on macOS/Linux:
 
 ```bash
-PYTHONPYCACHEPREFIX=/private/tmp/image-caption-pycache-check .venv/bin/python -m py_compile auto_caption.py db.py extract_text.py main.py thumb_view.py
+PYTHONPYCACHEPREFIX=/private/tmp/image-caption-pycache-check .venv/bin/python -m py_compile main.py src/image_caption_utility/*.py src/image_caption_utility/ui/*.py tests/*.py
 ```
 
 Compile all Python modules on Windows PowerShell:
 
 ```powershell
 $env:PYTHONPYCACHEPREFIX = "$env:TEMP\image-caption-pycache-check"
-.\.venv\Scripts\python.exe -m py_compile auto_caption.py db.py extract_text.py main.py thumb_view.py
+.\.venv\Scripts\python.exe -m py_compile main.py .\src\image_caption_utility\*.py .\src\image_caption_utility\ui\*.py .\tests\*.py
 ```
 
 Non-GUI import smoke check on macOS/Linux:
@@ -187,6 +198,19 @@ Run the desktop app on Windows PowerShell:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
+```
+
+Run smoke tests on macOS/Linux:
+
+```bash
+PYTHONPYCACHEPREFIX=/private/tmp/image-caption-pycache-check .venv/bin/python -m unittest discover -s tests
+```
+
+Run smoke tests on Windows PowerShell:
+
+```powershell
+$env:PYTHONPYCACHEPREFIX = "$env:TEMP\image-caption-pycache-check"
+.\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
 ## 10. Wiki LLM
