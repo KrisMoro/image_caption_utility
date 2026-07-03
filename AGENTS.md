@@ -60,8 +60,9 @@ image_caption_utility/
 ├── README.md                       # User-facing feature and run notes
 ├── GUI_control_hierarchy.md        # UI layout map
 ├── main.py                         # Thin compatibility launcher
-├── auto_caption_settings.ini       # Tracked functional settings file for now
+├── auto_caption_settings.ini       # Active profile + shared caption-prompt + app settings
 ├── auto_caption_settings.example.ini # Sanitized settings template
+├── llm_endpoints/                  # Per-endpoint LLM profile .ini files
 ├── src/
 │   └── image_caption_utility/
 │       ├── __init__.py
@@ -139,9 +140,11 @@ image_caption_utility/
 3. **GUI verification:** Full verification requires a desktop Tk session. Import
    smoke tests are useful but do not validate dialogs, drag-and-drop, or image
    rendering.
-4. **Config state:** `auto_caption_settings.ini` is tracked for now, but can
-   contain local endpoint values. Do not duplicate secrets into docs or wiki
-   pages.
+4. **Config state:** `auto_caption_settings.ini` is tracked for now and stores
+   the selected LLM profile plus app-level options such as dataset picker
+   defaults and shared system/user caption prompts.
+   Per-endpoint configs live in `llm_endpoints/` and can contain local
+   endpoint values. Do not duplicate secrets into docs or wiki pages.
 5. **Generated state:** `thumbs.sqlite` is generated inside opened image folders
    and should not be committed.
 6. **Requirements encoding:** `requirements.txt` has been observed as UTF-16 LE;

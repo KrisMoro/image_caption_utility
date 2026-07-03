@@ -10,6 +10,7 @@ import platform
 from deep_translator import GoogleTranslator
 from tkinterdnd2 import TkinterDnD, DND_FILES # for drag-and-drop feature
 
+from .captioning import AppSettings, PromptSettings
 from .db import ImageDB
 from .thumbnails import ThumbnailView
 from .metadata import extract_caption
@@ -50,10 +51,70 @@ class _NewFileHandler(FileSystemEventHandler):
             self._maybe_enqueue(getattr(event, "dest_path", None))
 
 
+class _AppSettingsDialog(Toplevel):
+    """Modal dialog for non-LLM app settings."""
+
+    def __init__(self, parent, settings: AppSettings, prompts: PromptSettings, on_saved):
+        super().__init__(parent)
+        self.title("App Settings")
+        self.transient(parent)
+        self.resizable(False, False)
+        self._on_saved = on_saved
+        self._dataset_start_dir = StringVar(value=settings.dataset_start_dir)
+
+        body = Frame(self)
+        body.pack(fill=BOTH, expand=True, padx=10, pady=10)
+        body.grid_columnconfigure(1, weight=1)
+
+        Label(body, text="Dataset start folder").grid(row=0, column=0, sticky="w", pady=3)
+        Entry(body, textvariable=self._dataset_start_dir, width=40).grid(
+            row=0, column=1, sticky="ew", pady=3
+        )
+        Label(
+            body,
+            text="Leave blank to use the platform default.",
+            fg="gray",
+        ).grid(row=1, column=1, sticky="w")
+
+        Label(body, text="System prompt").grid(row=2, column=0, sticky="nw", pady=3)
+        self._system = Text(body, width=48, height=5, wrap=WORD)
+        self._system.grid(row=2, column=1, sticky="ew", pady=3)
+        self._system.insert("1.0", prompts.system_prompt)
+
+        Label(body, text="User prompt").grid(row=3, column=0, sticky="nw", pady=3)
+        self._user = Text(body, width=48, height=4, wrap=WORD)
+        self._user.grid(row=3, column=1, sticky="ew", pady=3)
+        self._user.insert("1.0", prompts.user_prompt)
+
+        btns = Frame(self)
+        btns.pack(fill=X, padx=10, pady=(0, 10))
+        Button(btns, text="Save", width=10, command=self._save).pack(side=RIGHT, padx=2)
+        Button(btns, text="Cancel", width=10, command=self.destroy).pack(side=RIGHT, padx=2)
+
+        self.grab_set()
+        self.after(100, self.focus_force)
+
+    def _save(self):
+        settings = AppSettings.load()
+        settings.dataset_start_dir = self._dataset_start_dir.get().strip()
+        prompts = PromptSettings(
+            system_prompt=self._system.get("1.0", "end-1c").strip() or PromptSettings().system_prompt,
+            user_prompt=self._user.get("1.0", "end-1c").strip() or PromptSettings().user_prompt,
+        )
+        try:
+            settings.save()
+            prompts.save(settings.selected_profile)
+        except OSError as exc:
+            messagebox.showerror("Save failed", str(exc), parent=self)
+            return
+        self._on_saved(settings, prompts)
+        self.destroy()
+
+
 class ImageCaptionApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("a7in image Caption Utility")
+        self.root.title("Image Caption Utility")
 
         # ---- DB / state ----
         self.db = ImageDB()
@@ -110,6 +171,7 @@ class ImageCaptionApp:
             ("Cancel",         self.load_caption,         "Return to original prompt"),
             ("Delete",         self.delete_current_image, "Delete current image and caption file"),
             ("New folder",     self.create_subfolder,     "in current folder"),
+            ("App settings",   self.open_app_settings,    "Configure app-wide options"),
             ("Auto-caption",   self.auto_captioner.generate_for_current, "Generate a caption for the current image via an external LLM"),
             ("Caption all",    self.auto_captioner.generate_for_all_missing, "Generate captions for all images that have no caption yet"),
             ("LLM settings",   self.auto_captioner.open_settings, "Configure the LLM connection used for auto-captioning"),
@@ -761,8 +823,37 @@ class ImageCaptionApp:
     # Load images / open folder
     # ==================================================================
 
+    def open_app_settings(self):
+        _AppSettingsDialog(
+            self.root,
+            AppSettings.load(),
+            self.auto_captioner.prompts,
+            self._apply_app_settings,
+        )
+
+    def _apply_app_settings(self, settings: AppSettings, prompts: PromptSettings):
+        self.auto_captioner.app_settings = settings
+        self.auto_captioner.prompts = prompts
+
+    def _default_dataset_start_dir(self) -> str | None:
+        system = platform.system()
+        home = os.path.expanduser("~")
+        if system == "Darwin":
+            return home
+        if system == "Windows":
+            return os.path.join(home, "Documents")
+        return None
+
+    def _folder_dialog_options(self) -> dict[str, str]:
+        options = {"title": "Select Image Directory"}
+        configured = AppSettings.load().dataset_start_dir
+        initial_dir = os.path.expanduser(configured) if configured else self._default_dataset_start_dir()
+        if initial_dir:
+            options["initialdir"] = initial_dir
+        return options
+
     def load_images(self):
-        directory = filedialog.askdirectory(title="Select Image Directory")
+        directory = filedialog.askdirectory(**self._folder_dialog_options())
         if not directory:
             if not self.image_files:
                 messagebox.showinfo("No Images", "No directory selected.")

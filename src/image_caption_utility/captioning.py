@@ -1,9 +1,8 @@
 """Automatic image-caption generation via an external LLM.
 
-Self-contained module: holds the LLM connection settings (persisted in the
-repository root for now), a small settings dialog, and the logic that
-sends the current image to an OpenAI-compatible vision endpoint and returns a
-plain-text English description.
+Self-contained module: holds the LLM connection settings, a small settings
+dialog, and the logic that sends the current image to an OpenAI-compatible
+vision endpoint and returns a plain-text English description.
 
 Borrowed in spirit from the Ideogram-Json-Captioner project, but trimmed down:
 we only need a normal English caption (no JSON schema), and we talk to the
@@ -13,7 +12,7 @@ Public surface used by ``app.py``::
 
     captioner = AutoCaptioner(app)
     captioner.generate_for_current()   # button command
-    captioner.open_settings()          # button command
+    captioner.open_settings()          # button command for LLM connection settings
 """
 
 from __future__ import annotations
@@ -24,10 +23,12 @@ import io
 import json
 import mimetypes
 import os
+import re
 import threading
 import urllib.request
 import urllib.error
 from dataclasses import dataclass, asdict, fields
+from pathlib import Path
 from tkinter import (
     Toplevel, Frame, Label, Entry, Button, Text, StringVar,
     END, NORMAL, DISABLED, WORD, BOTH, X, LEFT, RIGHT,
@@ -42,7 +43,11 @@ from PIL import Image
 # ---------------------------------------------------------------------------
 
 _INI_NAME = "auto_caption_settings.ini"
+_APP_SECTION = "app"
+_PROMPTS_SECTION = "prompts"
 _SECTION = "llm"
+_PROFILE_DIR = "llm_endpoints"
+_DEFAULT_PROFILE = "default"
 
 DEFAULT_SYSTEM_PROMPT = (
     "You write factual image captions in English for image datasets. "
@@ -60,9 +65,135 @@ DEFAULT_USER_PROMPT = (
 
 def settings_path() -> str:
     """Path to the tracked .ini stored in the repository root for now."""
-    package_dir = os.path.dirname(os.path.abspath(__file__))
-    repo_root = os.path.dirname(os.path.dirname(package_dir))
-    return os.path.join(repo_root, _INI_NAME)
+    return str(repo_root() / _INI_NAME)
+
+
+def repo_root() -> Path:
+    package_dir = Path(__file__).resolve().parent
+    return package_dir.parent.parent
+
+
+def endpoint_profiles_dir() -> str:
+    """Directory containing per-endpoint LLM profile .ini files."""
+    return str(repo_root() / _PROFILE_DIR)
+
+
+def _profile_path(profile_name: str) -> Path:
+    return Path(endpoint_profiles_dir()) / f"{profile_name}.ini"
+
+
+def _validate_profile_name(profile_name: str) -> str:
+    name = (profile_name or "").strip()
+    if not name:
+        raise ValueError("Profile name cannot be empty.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]*", name):
+        raise ValueError(
+            "Profile name may contain only letters, numbers, spaces, dots, dashes, and underscores."
+        )
+    if name in {".", ".."}:
+        raise ValueError("Profile name is invalid.")
+    return name
+
+
+def available_endpoint_profiles() -> list[str]:
+    """Return sorted profile names from the endpoint-profile directory."""
+    profile_dir = Path(endpoint_profiles_dir())
+    if not profile_dir.exists():
+        return []
+    return sorted(
+        path.stem
+        for path in profile_dir.glob("*.ini")
+        if path.is_file()
+    )
+
+
+@dataclass
+class AppSettings:
+    selected_profile: str = _DEFAULT_PROFILE
+    dataset_start_dir: str = ""
+
+    @classmethod
+    def load(cls, path: str | None = None) -> "AppSettings":
+        path = path or settings_path()
+        defaults = cls()
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            return defaults
+        if not parser.has_section(_APP_SECTION):
+            return defaults
+
+        sec = parser[_APP_SECTION]
+        selected = sec.get("selected_profile", defaults.selected_profile).strip()
+        try:
+            selected = _validate_profile_name(selected or _DEFAULT_PROFILE)
+        except ValueError:
+            selected = _DEFAULT_PROFILE
+        return cls(
+            selected_profile=selected,
+            dataset_start_dir=sec.get("dataset_start_dir", defaults.dataset_start_dir).strip(),
+        )
+
+    def save(self, path: str | None = None) -> str:
+        path = path or settings_path()
+        parser = configparser.ConfigParser()
+        parser.read(path, encoding="utf-8")
+        parser[_APP_SECTION] = {
+            "selected_profile": self.selected_profile,
+            "dataset_start_dir": self.dataset_start_dir,
+        }
+        with open(path, "w", encoding="utf-8") as handle:
+            parser.write(handle)
+        return path
+
+
+@dataclass
+class PromptSettings:
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    user_prompt: str = DEFAULT_USER_PROMPT
+
+    @classmethod
+    def load(cls, path: str | None = None) -> "PromptSettings":
+        path = path or settings_path()
+        defaults = cls()
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            return defaults
+        if not parser.has_section(_PROMPTS_SECTION):
+            return defaults
+
+        sec = parser[_PROMPTS_SECTION]
+        return cls(
+            system_prompt=sec.get("system_prompt", defaults.system_prompt),
+            user_prompt=sec.get("user_prompt", defaults.user_prompt),
+        )
+
+    def save(self, selected_profile: str, path: str | None = None) -> str:
+        path = path or settings_path()
+        app_settings = AppSettings.load(path)
+        app_settings.selected_profile = selected_profile
+        parser = configparser.ConfigParser()
+        parser.read(path, encoding="utf-8")
+        parser[_APP_SECTION] = {
+            "selected_profile": app_settings.selected_profile,
+            "dataset_start_dir": app_settings.dataset_start_dir,
+        }
+        parser[_PROMPTS_SECTION] = {
+            "system_prompt": self.system_prompt,
+            "user_prompt": self.user_prompt,
+        }
+        with open(path, "w", encoding="utf-8") as handle:
+            parser.write(handle)
+        return path
+
+
+def load_active_settings() -> tuple["AppSettings", "LLMSettings", "PromptSettings"]:
+    app_settings = AppSettings.load()
+    profile_path = _profile_path(app_settings.selected_profile)
+    return app_settings, LLMSettings.load(str(profile_path)), PromptSettings.load()
 
 
 @dataclass
@@ -70,8 +201,6 @@ class LLMSettings:
     base_url: str = "http://127.0.0.1:8000/v1"
     api_key: str = ""
     model: str = ""
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT
-    user_prompt: str = DEFAULT_USER_PROMPT
     max_tokens: int = 1000
     temperature: float = 0.2
     timeout: float = 180.0
@@ -116,6 +245,7 @@ class LLMSettings:
 
     def save(self, path: str | None = None) -> str:
         path = path or settings_path()
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         parser = configparser.ConfigParser()
         parser[_SECTION] = {k: str(v) for k, v in asdict(self).items()}
         with open(path, "w", encoding="utf-8") as f:
@@ -201,7 +331,7 @@ def list_models(settings: "LLMSettings", timeout: float = 5.0) -> list[str]:
     return ids
 
 
-def generate_caption(settings: LLMSettings, image_path: str) -> str:
+def generate_caption(settings: LLMSettings, prompts: PromptSettings, image_path: str) -> str:
     """Send the image to the LLM and return a plain-text English caption.
 
     Raises RuntimeError with a user-facing message on any failure.
@@ -229,11 +359,11 @@ def generate_caption(settings: LLMSettings, image_path: str) -> str:
         "repeat_penalty": settings.repeat_penalty,
         "max_tokens": settings.max_tokens,
         "messages": [
-            {"role": "system", "content": settings.system_prompt},
+            {"role": "system", "content": prompts.system_prompt},
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": settings.user_prompt},
+                    {"type": "text", "text": prompts.user_prompt},
                     {"type": "image_url", "image_url": {"url": image_url}},
                 ],
             },
@@ -304,12 +434,19 @@ def generate_caption(settings: LLMSettings, image_path: str) -> str:
 class _SettingsDialog(Toplevel):
     """Modal dialog for editing and saving LLM connection settings."""
 
-    def __init__(self, parent, settings: LLMSettings, on_saved):
+    def __init__(
+        self,
+        parent,
+        profile_name: str,
+        settings: LLMSettings,
+        on_saved,
+    ):
         super().__init__(parent)
         self.title("LLM Connection Settings")
         self.transient(parent)
         self.resizable(False, False)
         self._on_saved = on_saved
+        self._profile_name = StringVar(value=profile_name)
 
         self._base_url = StringVar(value=settings.base_url)
         self._api_key = StringVar(value=settings.api_key)
@@ -326,6 +463,17 @@ class _SettingsDialog(Toplevel):
         body.pack(fill=BOTH, expand=True, padx=10, pady=10)
 
         row = 0
+        Label(body, text="Endpoint profile").grid(row=row, column=0, sticky="w", pady=3)
+        profile_row = Frame(body)
+        profile_row.grid(row=row, column=1, sticky="ew", pady=3)
+        profile_row.grid_columnconfigure(0, weight=1)
+        self._profile_combo = ttk.Combobox(profile_row, textvariable=self._profile_name)
+        self._profile_combo["values"] = available_endpoint_profiles()
+        self._profile_combo.grid(row=0, column=0, sticky="ew")
+        Button(profile_row, text="Load", command=self._load_profile).grid(
+            row=0, column=1, padx=(4, 0)
+        )
+        row += 1
         row = self._entry(body, row, "OpenAI-compatible base URL", self._base_url)
         row = self._entry(body, row, "API key", self._api_key, show="*")
 
@@ -358,18 +506,6 @@ class _SettingsDialog(Toplevel):
         ).grid(row=row, column=1, sticky="ew", pady=3)
         row += 1
 
-        Label(body, text="System prompt").grid(row=row, column=0, sticky="nw", pady=3)
-        self._system = Text(body, width=48, height=5, wrap=WORD)
-        self._system.grid(row=row, column=1, sticky="ew", pady=3)
-        self._system.insert("1.0", settings.system_prompt)
-        row += 1
-
-        Label(body, text="User prompt").grid(row=row, column=0, sticky="nw", pady=3)
-        self._user = Text(body, width=48, height=4, wrap=WORD)
-        self._user.grid(row=row, column=1, sticky="ew", pady=3)
-        self._user.insert("1.0", settings.user_prompt)
-        row += 1
-
         body.grid_columnconfigure(1, weight=1)
 
         btns = Frame(self)
@@ -384,11 +520,47 @@ class _SettingsDialog(Toplevel):
     def _base_url_focus(self):
         self.after(100, self.focus_force)
 
+    def _set_fields_from_settings(self, settings: "LLMSettings"):
+        self._base_url.set(settings.base_url)
+        self._api_key.set(settings.api_key)
+        self._model.set(settings.model)
+        self._max_tokens.set(str(settings.max_tokens))
+        self._temperature.set(str(settings.temperature))
+        self._top_p.set(str(settings.top_p))
+        self._presence_penalty.set(str(settings.presence_penalty))
+        self._repeat_penalty.set(str(settings.repeat_penalty))
+        self._timeout.set(str(settings.timeout))
+        self._fmt.set(settings.vision_image_format)
+
     def _current_settings(self) -> "LLMSettings":
         """Snapshot the connection fields (URL/key) for probing the server."""
         return LLMSettings(
             base_url=self._base_url.get().strip() or "http://127.0.0.1:8000/v1",
             api_key=self._api_key.get().strip(),
+        )
+
+    def _load_profile(self):
+        try:
+            profile_name = _validate_profile_name(self._profile_name.get())
+        except ValueError as exc:
+            messagebox.showerror("Invalid profile", str(exc), parent=self)
+            return
+
+        profile_path = _profile_path(profile_name)
+        if not profile_path.exists():
+            messagebox.showinfo(
+                "New profile",
+                "This profile does not exist yet. Adjust the fields and click Save to create it.",
+                parent=self,
+            )
+            self._set_fields_from_settings(LLMSettings())
+            return
+
+        self._set_fields_from_settings(LLMSettings.load(str(profile_path)))
+        messagebox.showinfo(
+            "Profile loaded",
+            f'Loaded endpoint profile "{profile_name}".',
+            parent=self,
         )
 
     def _refresh_models(self):
@@ -431,17 +603,22 @@ class _SettingsDialog(Toplevel):
 
     def _save(self):
         try:
+            profile_name = _validate_profile_name(self._profile_name.get())
             max_tokens = int(self._max_tokens.get().strip())
             temperature = float(self._temperature.get().strip())
             top_p = float(self._top_p.get().strip())
             presence_penalty = float(self._presence_penalty.get().strip())
             repeat_penalty = float(self._repeat_penalty.get().strip())
             timeout = float(self._timeout.get().strip())
-        except ValueError:
+        except ValueError as exc:
+            if "Profile name" not in str(exc):
+                exc = ValueError(
+                    "Max tokens must be an integer; temperature, top-p, penalties and "
+                    "timeout must be numbers."
+                )
             messagebox.showerror(
                 "Invalid value",
-                "Max tokens must be an integer; temperature, top-p, penalties and "
-                "timeout must be numbers.",
+                str(exc),
                 parent=self,
             )
             return
@@ -450,8 +627,6 @@ class _SettingsDialog(Toplevel):
             base_url=self._base_url.get().strip() or "http://127.0.0.1:8000/v1",
             api_key=self._api_key.get().strip(),
             model=self._model.get().strip(),
-            system_prompt=self._system.get("1.0", "end-1c").strip() or DEFAULT_SYSTEM_PROMPT,
-            user_prompt=self._user.get("1.0", "end-1c").strip() or DEFAULT_USER_PROMPT,
             max_tokens=max_tokens,
             temperature=temperature,
             top_p=top_p,
@@ -461,11 +636,12 @@ class _SettingsDialog(Toplevel):
             vision_image_format=self._fmt.get().strip() or "auto",
         )
         try:
-            settings.save()
+            settings.save(str(_profile_path(profile_name)))
         except OSError as exc:
             messagebox.showerror("Save failed", str(exc), parent=self)
             return
-        self._on_saved(settings)
+        self._profile_combo["values"] = available_endpoint_profiles()
+        self._on_saved(profile_name, settings)
         self.destroy()
 
 
@@ -483,7 +659,7 @@ class AutoCaptioner:
 
     def __init__(self, app):
         self.app = app
-        self.settings = LLMSettings.load()
+        self.app_settings, self.settings, self.prompts = load_active_settings()
         self._busy = False
         self.button: Button | None = None  # "Auto-caption", set by main.py
         self.batch_button: Button | None = None  # "Caption all", set by main.py
@@ -494,9 +670,19 @@ class AutoCaptioner:
     # -- button commands ---------------------------------------------------
 
     def open_settings(self):
-        _SettingsDialog(self.app.root, self.settings, self._apply_settings)
+        _SettingsDialog(
+            self.app.root,
+            self.app_settings.selected_profile,
+            self.settings,
+            self._apply_settings,
+        )
 
-    def _apply_settings(self, settings: LLMSettings):
+    def _apply_settings(
+        self,
+        profile_name: str,
+        settings: LLMSettings,
+    ):
+        self.app_settings.selected_profile = profile_name
         self.settings = settings
 
     def generate_for_current(self):
@@ -510,14 +696,22 @@ class AutoCaptioner:
         image_path = self.app.db._abs(rel_path)
         self._set_busy(True)
         threading.Thread(
-            target=self._worker, args=(self.settings, rel_path, image_path), daemon=True
+            target=self._worker,
+            args=(self.settings, self.prompts, rel_path, image_path),
+            daemon=True,
         ).start()
 
     # -- worker ------------------------------------------------------------
 
-    def _worker(self, settings: LLMSettings, rel_path: str, image_path: str):
+    def _worker(
+        self,
+        settings: LLMSettings,
+        prompts: PromptSettings,
+        rel_path: str,
+        image_path: str,
+    ):
         try:
-            caption = generate_caption(settings, image_path)
+            caption = generate_caption(settings, prompts, image_path)
             self.app.root.after(0, self._on_success, rel_path, image_path, caption)
         except Exception as exc:  # surface any failure to the user
             self.app.root.after(0, self._on_error, str(exc))
@@ -624,10 +818,17 @@ class AutoCaptioner:
         if self.batch_button is not None:
             self.batch_button.config(text="Stop", state=NORMAL)
         threading.Thread(
-            target=self._batch_worker, args=(self.settings, targets), daemon=True
+            target=self._batch_worker,
+            args=(self.settings, self.prompts, targets),
+            daemon=True,
         ).start()
 
-    def _batch_worker(self, settings: LLMSettings, targets: list[str]):
+    def _batch_worker(
+        self,
+        settings: LLMSettings,
+        prompts: PromptSettings,
+        targets: list[str],
+    ):
         total = len(targets)
         done = 0
         errors = 0
@@ -636,7 +837,7 @@ class AutoCaptioner:
                 break
             image_path = self.app.db._abs(rp)
             try:
-                caption = generate_caption(settings, image_path)
+                caption = generate_caption(settings, prompts, image_path)
             except Exception as exc:
                 errors += 1
                 self.app.root.after(0, self._batch_note_error, os.path.basename(image_path), str(exc))
