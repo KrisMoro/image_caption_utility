@@ -517,6 +517,22 @@ def _clean_block_content(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _strip_trailing_reasoning_noise(text: str) -> str:
+    """Drop common reasoning/meta tails that some models append after the answer."""
+    cleaned = text.strip()
+    cut_patterns = (
+        r"\n\s*<think\b",
+        r"\n\s*</think>",
+        r"\n\s*```(?:thinking|reasoning|analysis)?\b",
+        r"\n\s*(?:thinking|reasoning|analysis|notes?|explanation)\s*:",
+    )
+    for pattern in cut_patterns:
+        match = re.search(pattern, cleaned, flags=re.IGNORECASE)
+        if match:
+            cleaned = cleaned[:match.start()].rstrip()
+    return cleaned
+
+
 def parse_caption_outputs(response_text: str) -> CaptionOutputs | None:
     """Parse a 3-block LLM response into txt/tag/ponytags outputs.
 
@@ -534,7 +550,9 @@ def parse_caption_outputs(response_text: str) -> CaptionOutputs | None:
         block_id = match.group(1)
         start = match.end()
         end = matches[index + 1].start() if index + 1 < len(matches) else len(response_text)
-        sections[block_id] = _clean_block_content(response_text[start:end])
+        sections[block_id] = _strip_trailing_reasoning_noise(
+            _clean_block_content(response_text[start:end])
+        )
 
     if not all(sections.get(block_id) for block_id in ("1", "2", "3")):
         return None
@@ -945,6 +963,10 @@ class AutoCaptioner:
         self._batch_running = False
         self._batch_cancel = False
         self._batch_errors_detail: list[str] = []
+        self._next_request_id = 0
+        self._active_request_id: int | None = None
+        self._detached_request_ids: set[int] = set()
+        self._latest_request_by_path: dict[str, int] = {}
 
     # -- button commands ---------------------------------------------------
 
@@ -965,6 +987,9 @@ class AutoCaptioner:
         self.settings = settings
 
     def generate_for_current(self):
+        if self._active_request_id is not None:
+            self.stop_waiting_for_current()
+            return
         if self._busy:
             return
         if not getattr(self.app, "current_image", None):
@@ -973,17 +998,31 @@ class AutoCaptioner:
 
         rel_path = self.app.current_image
         image_path = self.app.db._abs(rel_path)
+        self._next_request_id += 1
+        request_id = self._next_request_id
+        self._active_request_id = request_id
+        self._latest_request_by_path[rel_path] = request_id
         self._set_busy(True)
         threading.Thread(
             target=self._worker,
-            args=(self.settings, self.prompts, rel_path, image_path),
+            args=(request_id, self.settings, self.prompts, rel_path, image_path),
             daemon=True,
         ).start()
+
+    def stop_waiting_for_current(self):
+        request_id = self._active_request_id
+        if request_id is None:
+            return
+        self._detached_request_ids.add(request_id)
+        self._active_request_id = None
+        self._set_busy(False)
+        logger.info("Detached UI waiting for LLM caption request %s", request_id)
 
     # -- worker ------------------------------------------------------------
 
     def _worker(
         self,
+        request_id: int,
         settings: LLMSettings,
         prompts: PromptSettings,
         rel_path: str,
@@ -993,27 +1032,54 @@ class AutoCaptioner:
             logger.info("Starting LLM caption generation for %s", image_path)
             outputs = generate_caption_outputs(settings, prompts, image_path)
             logger.info("LLM caption generation finished for %s", image_path)
-            self.app.root.after(0, self._on_success, rel_path, image_path, outputs)
+            self.app.root.after(0, self._on_success, request_id, rel_path, image_path, outputs)
         except Exception as exc:  # surface any failure to the user
             logger.exception("LLM caption generation failed for %s", image_path)
-            self.app.root.after(0, self._on_error, str(exc))
+            self.app.root.after(0, self._on_error, request_id, rel_path, image_path, str(exc))
 
-    def _on_success(self, rel_path: str, image_path: str, outputs: CaptionOutputs):
-        self._set_busy(False)
+    def _on_success(
+        self,
+        request_id: int,
+        rel_path: str,
+        image_path: str,
+        outputs: CaptionOutputs,
+    ):
+        detached = request_id in self._detached_request_ids
+        if self._active_request_id == request_id:
+            self._active_request_id = None
+            self._set_busy(False)
+        self._detached_request_ids.discard(request_id)
+        if self._latest_request_by_path.get(rel_path) != request_id:
+            logger.info(
+                "Discarding superseded LLM caption result for %s (request %s)",
+                image_path,
+                request_id,
+            )
+            return
         # Still on the same image: show it in the editor for review/save.
-        if self.app.current_image == rel_path:
+        if not detached and self.app.current_image == rel_path:
             self._persist_to_image(rel_path, image_path, outputs, False)
             self.app.pending_caption_outputs = None
-            self.app.text_area.config(state=NORMAL)
-            self.app.text_area.delete("1.0", END)
-            self.app.text_area.insert("1.0", outputs.txt)
+            self.app._set_caption_editors(outputs)
             return
         # User moved on: persist the caption to the original image directly,
         # so the result is never lost.
-        self._persist_to_image(rel_path, image_path, outputs)
+        self._persist_to_image(
+            rel_path,
+            image_path,
+            outputs,
+            notify=True,
+            refresh_editor=self.app.current_image != rel_path,
+        )
 
-    def _persist_to_image(self, rel_path: str, image_path: str, outputs: CaptionOutputs,
-                          notify: bool = True) -> bool:
+    def _persist_to_image(
+        self,
+        rel_path: str,
+        image_path: str,
+        outputs: CaptionOutputs,
+        notify: bool = True,
+        refresh_editor: bool = True,
+    ) -> bool:
         """Write generated outputs to sidecar files and sync the main caption state.
 
         Returns True on success. With ``notify`` an info box is shown (used for
@@ -1055,10 +1121,8 @@ class AutoCaptioner:
         if app._sort_state.get("col") == "len":
             app._apply_current_sort()
         # If this image happens to be the one currently open, refresh the editor.
-        if app.current_image == rel_path:
-            app.text_area.config(state=NORMAL)
-            app.text_area.delete("1.0", END)
-            app.text_area.insert("1.0", outputs.txt)
+        if refresh_editor and app.current_image == rel_path:
+            app._set_caption_editors(outputs)
 
         if notify:
             messagebox.showinfo(
@@ -1177,14 +1241,32 @@ class AutoCaptioner:
             "Auto-caption batch", summary
         )
 
-    def _on_error(self, message: str):
-        self._set_busy(False)
+    def _on_error(self, request_id: int, rel_path: str, image_path: str, message: str):
+        detached = request_id in self._detached_request_ids
+        if self._active_request_id == request_id:
+            self._active_request_id = None
+            self._set_busy(False)
+        self._detached_request_ids.discard(request_id)
+        if self._latest_request_by_path.get(rel_path) != request_id:
+            logger.info(
+                "Ignoring superseded LLM caption error for %s (request %s): %s",
+                image_path,
+                request_id,
+                message,
+            )
+            return
+        if detached:
+            messagebox.showwarning(
+                "Background auto-caption failed",
+                f"{os.path.basename(image_path)}: {message}",
+            )
+            return
         messagebox.showerror("Auto-caption failed", message)
 
     def _set_busy(self, busy: bool):
         self._busy = busy
         if self.button is not None:
             self.button.config(
-                state=DISABLED if busy else NORMAL,
-                text="Generating…" if busy else "Auto-caption",
+                state=NORMAL,
+                text="Stop waiting" if busy else "Auto-caption",
             )

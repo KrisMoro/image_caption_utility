@@ -131,6 +131,33 @@ class ImportSmokeTests(unittest.TestCase):
         self.assertEqual(parsed.tag, "tag_one, tag_two")
         self.assertEqual(parsed.ponytags, "score_9, score_8_up, pony tag")
 
+    def test_parse_caption_outputs_strips_trailing_reasoning_noise(self):
+        from image_caption_utility.captioning import parse_caption_outputs
+
+        parsed = parse_caption_outputs(
+            """
+            Preliminary reasoning that should be ignored.
+
+            [BLOCK 1: NATURAL LANGUAGE]
+            portrait caption
+
+            [BLOCK 2: ANIME TAGS]
+            tag_one, tag_two
+
+            [BLOCK 3: PONY TAGS]
+            score_9, score_8_up, pony tag
+            <think>
+            extra hidden reasoning
+            </think>
+            Reasoning: more chatter after the answer
+            """
+        )
+
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.txt, "portrait caption")
+        self.assertEqual(parsed.tag, "tag_one, tag_two")
+        self.assertEqual(parsed.ponytags, "score_9, score_8_up, pony tag")
+
     def test_llm_settings_save_writes_llm_yaml_section(self):
         from image_caption_utility.captioning import LLMSettings
 

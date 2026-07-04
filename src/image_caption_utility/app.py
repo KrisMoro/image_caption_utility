@@ -265,15 +265,17 @@ class ImageCaptionApp:
         caption_frame.grid_rowconfigure(0, weight=1)
         caption_frame.grid_columnconfigure(0, weight=1)
 
-        self.text_area = Text(caption_frame, wrap=WORD, width=1)
-        self.text_area.grid(row=0, column=0, sticky="nsew")
-        self.text_area_scrollbar = Scrollbar(caption_frame, orient=VERTICAL, command=self.text_area.yview)
-        self.text_area_scrollbar.grid(row=0, column=1, sticky="ns")
-        self.text_area.configure(yscrollcommand=self.text_area_scrollbar.set)
-        for ev in ("<Button-1>", "<ButtonRelease-1>", "<FocusIn>", "<KeyPress>", "<KeyRelease>"):
-            self.text_area.bind(ev, lambda e: self.root.after_idle(self.restore_listbox_selection))
+        self.caption_notebook = ttk.Notebook(caption_frame)
+        self.caption_notebook.grid(row=0, column=0, sticky="nsew")
 
-        # right side: notebook with EXIF (extracted text) and Translate tabs
+        self.txt_frame, self.text_area = self._make_text_tab(self.caption_notebook)
+        self.caption_notebook.add(self.txt_frame, text="TXT")
+        self.tag_frame, self.tag_text_area = self._make_text_tab(self.caption_notebook)
+        self.caption_notebook.add(self.tag_frame, text="TAG")
+        self.pony_frame, self.pony_text_area = self._make_text_tab(self.caption_notebook)
+        self.caption_notebook.add(self.pony_frame, text="PONY")
+
+        # right side: notebook with EXIF and Translate tabs
         self.right_notebook = ttk.Notebook(text_frame)
         self.right_notebook.grid(row=0, column=1, sticky="nsew", padx=2, pady=2)
 
@@ -541,10 +543,7 @@ class ImageCaptionApp:
         dname = os.path.dirname(rp)
         self.dir_entry.set(self._reldisp(dname) if dname else "\\")
 
-        self.text_area.delete("1.0", END)
-        if os.path.exists(self.current_caption_file):
-            with open(self.current_caption_file, "r", encoding="utf-8") as f:
-                self.text_area.insert("1.0", f.read())
+        self._load_caption_editors(abs_path)
 
         # populate EXIF tabs with text extracted from the image
         extracted = extract_caption(abs_path)
@@ -559,9 +558,9 @@ class ImageCaptionApp:
             self.thumb_view.set_current(self.image_index, ensure_visible=scroll_into_view)
 
 
-    def _make_exif_tab(self):
-        """Build one read-only EXIF tab; return (frame, text_area)."""
-        frame = Frame(self.right_notebook)
+    def _make_text_tab(self, parent):
+        """Build one text tab; return (frame, text_area)."""
+        frame = Frame(parent)
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
         area = Text(frame, wrap=WORD, width=1)
@@ -572,6 +571,43 @@ class ImageCaptionApp:
         for ev in ("<Button-1>", "<ButtonRelease-1>", "<FocusIn>", "<KeyPress>"):
             area.bind(ev, lambda e: self.root.after_idle(self.restore_listbox_selection))
         return frame, area
+
+    def _make_exif_tab(self):
+        """Build one read-only EXIF tab; return (frame, text_area)."""
+        return self._make_text_tab(self.right_notebook)
+
+    def _read_caption_outputs(self, abs_path: str) -> CaptionOutputs:
+        values = {}
+        for kind in ("txt", "tag", "ponytags"):
+            path = caption_output_path(abs_path, kind)
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as handle:
+                    values[kind] = handle.read()
+            else:
+                values[kind] = ""
+        return CaptionOutputs(
+            txt=values["txt"],
+            tag=values["tag"],
+            ponytags=values["ponytags"],
+        )
+
+    def _set_caption_editors(self, outputs: CaptionOutputs):
+        self.text_area.delete("1.0", END)
+        self.text_area.insert("1.0", outputs.txt)
+        self.tag_text_area.delete("1.0", END)
+        self.tag_text_area.insert("1.0", outputs.tag)
+        self.pony_text_area.delete("1.0", END)
+        self.pony_text_area.insert("1.0", outputs.ponytags)
+
+    def _get_caption_editor_outputs(self) -> CaptionOutputs:
+        return CaptionOutputs(
+            txt=self.text_area.get("1.0", "end-1c"),
+            tag=self.tag_text_area.get("1.0", "end-1c"),
+            ponytags=self.pony_text_area.get("1.0", "end-1c"),
+        )
+
+    def _load_caption_editors(self, abs_path: str):
+        self._set_caption_editors(self._read_caption_outputs(abs_path))
 
     def update_exif_tabs(self, nodes):
         """Show extracted per-node text across dynamic "Exif-N" tabs.
@@ -635,44 +671,36 @@ class ImageCaptionApp:
 
     def load_caption(self):
         self.pending_caption_outputs = None
-        if os.path.exists(self.current_caption_file):
-            with open(self.current_caption_file, "r", encoding="utf-8") as f:
-                caption = f.read()
-        else:
-            caption = ""
+        if not self.current_image:
+            return
+        abs_path = self.db._abs(self.current_image)
+        if not os.path.exists(self.current_caption_file):
             with open(self.current_caption_file, "w", encoding="utf-8") as f:
-                f.write(caption)
-        self.text_area.config(state=NORMAL)
-        self.text_area.delete(1.0, END)
-        self.text_area.insert(END, caption)
+                f.write("")
+        self._load_caption_editors(abs_path)
 
     def save_caption(self):
         if not self.current_caption_file:
             return
-        caption = self.text_area.get("1.0", "end-1c")
-        if os.path.exists(self.current_caption_file):
-            with open(self.current_caption_file, "r", encoding="utf-8") as f:
-                previous = f.read()
-        else:
-            previous = ""
-        if self.pending_caption_outputs and self.current_image:
-            abs_path = self.db._abs(self.current_image)
-            outputs = CaptionOutputs(
-                txt=caption,
-                tag=self.pending_caption_outputs.tag,
-                ponytags=self.pending_caption_outputs.ponytags,
-            )
+        if not self.current_image:
+            return
+        abs_path = self.db._abs(self.current_image)
+        outputs = self._get_caption_editor_outputs()
+        previous = self._read_caption_outputs(abs_path)
+        if self.pending_caption_outputs:
             write_caption_outputs(abs_path, outputs)
             logger.info("Saved generated caption sidecars for %s", abs_path)
             self.pending_caption_outputs = None
-        elif caption != previous:
-            with open(self.current_caption_file, "w", encoding="utf-8") as f:
-                f.write(caption)
-            logger.info("Saved caption file %s", self.current_caption_file)
-        if not self.current_image:
-            return
+        elif outputs != previous:
+            for kind, path in caption_output_paths(abs_path).items():
+                new_text = getattr(outputs, "ponytags" if kind == "ponytags" else kind)
+                old_text = getattr(previous, "ponytags" if kind == "ponytags" else kind)
+                if new_text != old_text:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(new_text)
+                    logger.info("Saved %s sidecar %s", kind, path)
         # Keep DB caption_text / has_caption aligned with the editor (same as on disk).
-        self.db.update_caption(self.current_image, caption)
+        self.db.update_caption(self.current_image, outputs.txt)
         self.thumb_view.refresh_caption_dot(self.current_image)
         rp = self.current_image
         if self.file_list.exists(rp):
@@ -820,7 +848,7 @@ class ImageCaptionApp:
             self.original_image = None
             self.pending_caption_outputs = None
             self.image_label.config(image="")
-            self.text_area.delete(1.0, END)
+            self._set_caption_editors(CaptionOutputs(txt="", tag="", ponytags=""))
             self.file_entry.delete(0, END)
             self.index_label.config(text="0 of 0")
             if self.view_mode == "thumbs":

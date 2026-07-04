@@ -124,7 +124,7 @@ image_caption_utility/
 | --- | --- | --- |
 | `main.py` | Thin compatibility launcher that adds `src/` to `sys.path` and runs the app | smoke tested |
 | `src/image_caption_utility/app.py` | Tkinter UI, image navigation, file operations, filtering, folder watcher, app lifecycle, title/path updates, list-view length display, and file-operation logging | smoke import only |
-| `src/image_caption_utility/captioning.py` | YAML-backed LLM/app settings, image data URL encoding, `/models`, `/chat/completions`, three-output caption parsing/saving, and caption worker logging | smoke tested |
+| `src/image_caption_utility/captioning.py` | YAML-backed LLM/app settings, image data URL encoding, `/models`, `/chat/completions`, three-output caption parsing/saving, caption worker logging, reasoning-noise stripping, and single-request UI detach/stop-waiting behavior | smoke tested |
 | `src/image_caption_utility/metadata.py` | Extracts embedded text from EXIF, PNG info chunks, and ComfyUI prompt JSON | smoke import only |
 | `src/image_caption_utility/db.py` | SQLite DB for image rows, caption cache, thumbnail cache, and sidecar completeness state (`0/1/2`) | smoke import only |
 | `src/image_caption_utility/thumbnails.py` | Virtualized thumbnail grid, scrolling, keyboard navigation, thumbnail worker polling, and red/yellow/green completeness dots | smoke import only |
@@ -160,6 +160,9 @@ image_caption_utility/
    three-block reply, the app now raises a visible error and logs it instead of
    silently mixing partial text with fallback tag generations. Increase
    `max_tokens` in the endpoint profile before treating it as a parsing bug.
+   Some reasoning-capable models may still append thinking text; the parser now
+   strips common trailing reasoning noise (`<think>`, `Reasoning:`, etc.) after
+   the structured answer when possible.
 10. **Caption completeness state:** `db.py` stores `has_caption` as
     `0 = no txt`, `1 = txt exists but tag/ponytags incomplete`, `2 = all three
     sidecars exist and are non-empty`. Thumbnail dots use red/yellow/green for
@@ -178,6 +181,24 @@ image_caption_utility/
 15. **Do not casually rewrite tracked settings:** Preserve
     `auto_caption_settings.yaml` unless the task is explicitly about settings
     migration or sanitization.
+16. **Prompt policy split:** The active shared prompt now explicitly separates
+    roles across blocks:
+    `BLOCK 1` is visibility-first current-frame description;
+    `BLOCK 2` is SDXL/Illustrious-oriented training tags;
+    `BLOCK 3` is Pony-oriented training tags.
+    Canonical identity traits such as recurring hair accents or character
+    markings may stay consistent in tag blocks for LoRA utility, but Block 1
+    should not claim they are clearly visible unless the current frame supports
+    that.
+17. **Single auto-caption stop behavior:** The `Auto-caption` button now turns
+    into `Stop waiting` for single-image generation. This detaches the UI from
+    the in-flight request without force-cancelling the backend HTTP call. Late
+    results may still be saved to sidecars, but should not overwrite the active
+    editor state unexpectedly.
+18. **Caption editor layout:** The lower-left work area now uses editable
+    `TXT`, `TAG`, and `PONY` tabs. The right-side notebook is again reserved
+    for `EXIF` and `Translate`. `Save` / `Cancel` now operate on all three
+    sidecar editors, not only `.txt`.
 
 ## 9. Verification
 
